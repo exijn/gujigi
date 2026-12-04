@@ -83,7 +83,10 @@ def minimum_experience(description: str) -> int | None:
 
 
 def mandatory_degree(description: str) -> str | None:
-    match = DEGREE.search(mandatory_text(description))
+    required = mandatory_text(description)
+    match = DEGREE.search(required) or re.search(
+        r"\b(?:engineering degree|degree in engineering)\b", required, re.IGNORECASE
+    )
     return match.group() if match else None
 
 

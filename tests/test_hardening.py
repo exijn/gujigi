@@ -126,6 +126,37 @@ async def test_lever_conversion_internship_from_documented_api():
 
 
 @pytest.mark.asyncio
+async def test_lever_required_list_excludes_mandatory_engineering_degree():
+    def respond(request):
+        return httpx.Response(
+            200,
+            json=[
+                {
+                    "id": "abc",
+                    "text": "Forward Deployed Software Engineer, New Grad",
+                    "hostedUrl": "https://jobs.lever.co/example/abc",
+                    "description": "<p>Build software for customers.</p>",
+                    "lists": [
+                        {"text": "What We Value", "content": "<li>Fast learner</li>"},
+                        {
+                            "text": "What We Require",
+                            "content": "<li>Engineering degree, preferably in Computer Science</li>",
+                        },
+                    ],
+                    "categories": {"location": "Seoul", "commitment": "Full-time"},
+                }
+            ],
+        )
+
+    jobs = await LeverCollector(
+        {"Example": "example"}, transport=httpx.MockTransport(respond)
+    ).collect()
+    assert len(jobs) == 1
+    assert jobs[0].education_text == "Engineering degree"
+    assert eligible(jobs[0]) == (False, "mandatory degree")
+
+
+@pytest.mark.asyncio
 async def test_uncertain_delivery_history_failure_keeps_record(tmp_path):
     store = Store(tmp_path / "jobs.db")
     await store.initialize()

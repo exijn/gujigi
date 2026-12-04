@@ -267,10 +267,16 @@ class LeverCollector:
                         description = plain(
                             row.get("descriptionPlain") or row.get("description") or ""
                         )
-                        if len(description) > 12000:
+                        sections = [
+                            (str(item.get("text") or ""), plain(str(item.get("content") or "")))
+                            for item in row.get("lists", [])
+                            if isinstance(item, dict)
+                        ]
+                        full_description = " ".join([description, *(text for _, text in sections)])
+                        if len(full_description) > 12000:
                             self.errors.append(f"{site}: posting too long")
                             continue
-                        if not description or not row.get("text"):
+                        if not full_description.strip() or not row.get("text"):
                             self.errors.append(f"{site}: incomplete posting")
                             continue
                         commitment = str(categories.get("commitment") or "")
@@ -287,12 +293,25 @@ class LeverCollector:
                                 re.IGNORECASE,
                             )
                         )
-                        required_description = mandatory_text(description)
+                        requirement_sections = [
+                            text
+                            for heading, text in sections
+                            if re.search(
+                                r"\brequir|\bqualification|\bmust\b|\ud544\uc218|\uc790\uaca9",
+                                heading,
+                                re.IGNORECASE,
+                            )
+                        ]
+                        required_description = mandatory_text(
+                            " ".join([description, *requirement_sections])
+                        )
                         minimum = minimum_experience(required_description)
                         degree = mandatory_degree(required_description)
                         employment = employment_from_text(row["text"], commitment)
                         if "intern" in commitment.casefold():
-                            employment = employment_from_text(f"{row['text']} Intern", description)
+                            employment = employment_from_text(
+                                f"{row['text']} Intern", full_description
+                            )
                         jobs.append(
                             Job(
                                 company=company,
@@ -302,9 +321,9 @@ class LeverCollector:
                                 external_id=str(row["id"]),
                                 location=location,
                                 responsibilities=description[:500],
-                                technologies=extract_technologies(description),
-                                business_type=business_type(description),
-                                evidence=[description[:2000]],
+                                technologies=extract_technologies(full_description),
+                                business_type=business_type(full_description),
+                                evidence=[required_description[:2000]],
                                 entry_level=entry if entry else None,
                                 min_years=minimum,
                                 career_text=(
