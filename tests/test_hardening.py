@@ -5,12 +5,12 @@ import httpx
 import pytest
 
 from gujigi.bot import GujigiBot
-from gujigi.collectors import LeverCollector, normalize_greenhouse
+from gujigi.collectors import LeverCollector, employment_from_text, normalize_greenhouse
 from gujigi.database import Store
 from gujigi.delivery import deliver_pending
 from gujigi.discord_ui import posting_embed
 from gujigi.models import Category, Job
-from gujigi.policy import is_it_role, mandatory_degree, minimum_experience
+from gujigi.policy import eligible, is_it_role, mandatory_degree, minimum_experience
 
 
 def test_greenhouse_rejects_cross_board_and_userinfo():
@@ -52,6 +52,35 @@ def test_experience_range_and_required_degree_are_mandatory():
     assert mandatory_degree("Required: Bachelor's degree in engineering") is not None
 
 
+@pytest.mark.parametrize(
+    ("title", "description", "expected"),
+    [
+        ("백엔드 개발자 (계약직)", "서버 개발", "계약직"),
+        ("백엔드 개발자 (채용전환형 인턴)", "정규직 전환 기회", "채용연계형 인턴"),
+        ("백엔드 개발자 (인턴)", "일반 인턴십", "일반 인턴"),
+        ("Backend Engineer", "Full-time employee", "정규직"),
+    ],
+)
+def test_employment_type_from_original_text(title, description, expected):
+    assert employment_from_text(title, description) == expected
+
+
+def test_greenhouse_conversion_internship_is_eligible_when_other_terms_verified():
+    job = normalize_greenhouse(
+        "Example",
+        "example",
+        {
+            "id": 13,
+            "absolute_url": "https://boards.greenhouse.io/example/jobs/13",
+            "title": "백엔드 개발자 (채용전환형 인턴)",
+            "content": "신입 지원 가능. 학력무관. 정규직 전환 기회.",
+            "location": {"name": "Seoul"},
+        },
+    )
+    assert job.employment_type == "채용연계형 인턴"
+    assert eligible(job)[0]
+
+
 @pytest.mark.asyncio
 async def test_lever_rejects_cross_site_original_url():
     def respond(request):
@@ -71,6 +100,29 @@ async def test_lever_rejects_cross_site_original_url():
     collector = LeverCollector({"Example": "example"}, transport=httpx.MockTransport(respond))
     assert await collector.collect() == []
     assert collector.errors == ["example: invalid posting URL"]
+
+
+@pytest.mark.asyncio
+async def test_lever_conversion_internship_from_documented_api():
+    def respond(request):
+        return httpx.Response(
+            200,
+            json=[
+                {
+                    "id": "abc",
+                    "text": "Backend Engineer Intern",
+                    "hostedUrl": "https://jobs.lever.co/example/abc",
+                    "descriptionPlain": "Entry-level applicants welcome. Conversion to full-time after internship.",
+                    "categories": {"location": "Seoul", "commitment": "Internship"},
+                }
+            ],
+        )
+
+    collector = LeverCollector({"Example": "example"}, transport=httpx.MockTransport(respond))
+    jobs = await collector.collect()
+    assert len(jobs) == 1
+    assert jobs[0].employment_type == "채용연계형 인턴"
+    assert eligible(jobs[0])[0]
 
 
 @pytest.mark.asyncio

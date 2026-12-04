@@ -48,6 +48,38 @@ def career_field_status(entry: bool, minimum: int | None) -> FieldStatus:
     return FieldStatus.UNSPECIFIED
 
 
+def employment_from_text(title: str, description: str) -> str | None:
+    combined = f"{title} {description}"
+    is_intern = re.search(r"\uc778\ud134|\bintern(?:ship)?\b", title, re.IGNORECASE)
+    is_intern = is_intern or re.search(
+        r"\ucc44\uc6a9.?\uc804\ud658\ud615? \uc778\ud134|\ucc44\uc6a9.?\uc5f0\uacc4\ud615? \uc778\ud134",
+        description[:500],
+        re.IGNORECASE,
+    )
+    if is_intern:
+        if re.search(
+            r"\ucc44\uc6a9.?\uc804\ud658|\ucc44\uc6a9.?\uc5f0\uacc4|"
+            r"\uc815\uaddc\uc9c1.?\uc804\ud658|conversion.track|"
+            r"conversion (?:to )?full.time|convert.*full.time",
+            f"{title} {description}",
+            re.IGNORECASE,
+        ):
+            return "\ucc44\uc6a9\uc5f0\uacc4\ud615 \uc778\ud134"
+        return "\uc77c\ubc18 \uc778\ud134"
+    if re.search(
+        r"\uacc4\uc57d\uc9c1|\bcontract\b|fixed[ -]?term", title, re.IGNORECASE
+    ) or re.search(
+        r"employment (?:type|status)\s*:?\s*(?:contract|fixed[ -]?term)|"
+        r"\uace0\uc6a9\s*\ud615\ud0dc\s*:?\s*\uacc4\uc57d\uc9c1|\uacc4\uc57d\uc9c1\s*\ucc44\uc6a9",
+        description,
+        re.IGNORECASE,
+    ):
+        return "\uacc4\uc57d\uc9c1"
+    if re.search(r"\uc815\uaddc\uc9c1|full[ -]?time|\bpermanent\b", combined, re.IGNORECASE):
+        return "\uc815\uaddc\uc9c1"
+    return None
+
+
 async def bounded_json(client: httpx.AsyncClient, url: str, params: dict | None = None):
     """Read an official API response with a hard wire-size limit and no redirects."""
     for attempt in range(2):
@@ -110,7 +142,7 @@ def normalize_greenhouse(company: str, board: str, row: dict) -> Job:
     )
     minimum = minimum_experience(qualifications)
     edu_text = mandatory_degree(qualifications)
-    full_time = bool(re.search(r"full.time|\uc815\uaddc\uc9c1", qualifications))
+    employment = employment_from_text(title, qualifications)
     return Job(
         company=company.strip(),
         title=title,
@@ -128,12 +160,12 @@ def normalize_greenhouse(company: str, board: str, row: dict) -> Job:
         if entry
         else (f"{minimum}\ub144 \uc774\uc0c1" if minimum is not None else None),
         education_text=edu_text,
-        employment_type="\uc815\uaddc\uc9c1" if full_time else None,
+        employment_type=employment,
         status=RecruitmentStatus.OPEN,
         verified_at=datetime.now(UTC),
         education_status=FieldStatus.PRESENT if edu_text else FieldStatus.UNSPECIFIED,
         career_status=career_field_status(entry, minimum),
-        employment_status=FieldStatus.PRESENT if full_time else FieldStatus.UNSPECIFIED,
+        employment_status=FieldStatus.PRESENT if employment else FieldStatus.UNSPECIFIED,
         original_verified=True,
         identity_key=f"greenhouse:{board}:{row['id']}",
     )
@@ -258,8 +290,9 @@ class LeverCollector:
                         required_description = mandatory_text(description)
                         minimum = minimum_experience(required_description)
                         degree = mandatory_degree(required_description)
-                        full_time = "full" in commitment.casefold()
-                        contract = "contract" in commitment.casefold()
+                        employment = employment_from_text(row["text"], commitment)
+                        if "intern" in commitment.casefold():
+                            employment = employment_from_text(f"{row['text']} Intern", description)
                         jobs.append(
                             Job(
                                 company=company,
@@ -284,9 +317,9 @@ class LeverCollector:
                                 if degree
                                 else FieldStatus.UNSPECIFIED,
                                 career_status=career_field_status(entry, minimum),
-                                employment_type=commitment if full_time or contract else None,
+                                employment_type=employment,
                                 employment_status=FieldStatus.PRESENT
-                                if commitment
+                                if employment
                                 else FieldStatus.UNSPECIFIED,
                                 status=RecruitmentStatus.OPEN,
                                 verified_at=datetime.now(UTC),
