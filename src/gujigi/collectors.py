@@ -1,7 +1,7 @@
 import asyncio
 import json
 import re
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from html import unescape
 from html.parser import HTMLParser
 from urllib.parse import urlsplit
@@ -17,10 +17,17 @@ from .policy import (
     mandatory_text,
     minimum_experience,
 )
+from .schedule import KST
 
 BOARD = re.compile(r"^[a-zA-Z0-9-]{1,80}$")
 KOREA = re.compile(
     r"seoul|korea|\ubd80\uc0b0|\uc11c\uc6b8|\uacbd\uae30|\uc778\ucc9c|\ub300\uc804|\ub300\uad6c|\uad11\uc8fc|\uc6b8\uc0b0|\uc138\uc885|\uc81c\uc8fc|\uac15\uc6d0|\ucda9\ubd81|\ucda9\ub0a8|\uc804\ubd81|\uc804\ub0a8|\uacbd\ubd81|\uacbd\ub0a8",
+    re.IGNORECASE,
+)
+DEADLINE = re.compile(
+    r"(?:\uc9c0\uc6d0\s*\ub9c8\uac10(?:\uc77c)?|\uc811\uc218\s*\ub9c8\uac10(?:\uc77c)?|"
+    r"\uc11c\ub958\s*\ub9c8\uac10(?:\uc77c)?|application deadline|apply by)"
+    r"\s*[:\uff1a]?\s*(20\d{2})[./-](\d{1,2})[./-](\d{1,2})",
     re.IGNORECASE,
 )
 
@@ -46,6 +53,16 @@ def career_field_status(entry: bool, minimum: int | None) -> FieldStatus:
     if entry or minimum is not None:
         return FieldStatus.PRESENT
     return FieldStatus.UNSPECIFIED
+
+
+def explicit_deadline(description: str) -> date | None:
+    match = DEADLINE.search(description)
+    if match is None:
+        return None
+    try:
+        return date(*(int(part) for part in match.groups()))
+    except ValueError:
+        return None
 
 
 def employment_from_text(title: str, description: str) -> str | None:
@@ -143,6 +160,7 @@ def normalize_greenhouse(company: str, board: str, row: dict) -> Job:
     minimum = minimum_experience(qualifications)
     edu_text = mandatory_degree(qualifications)
     employment = employment_from_text(title, qualifications)
+    deadline = explicit_deadline(description)
     return Job(
         company=company.strip(),
         title=title,
@@ -161,7 +179,12 @@ def normalize_greenhouse(company: str, board: str, row: dict) -> Job:
         else (f"{minimum}\ub144 \uc774\uc0c1" if minimum is not None else None),
         education_text=edu_text,
         employment_type=employment,
-        status=RecruitmentStatus.OPEN,
+        deadline=deadline,
+        status=(
+            RecruitmentStatus.CLOSED
+            if deadline is not None and deadline < datetime.now(KST).date()
+            else RecruitmentStatus.OPEN
+        ),
         verified_at=datetime.now(UTC),
         education_status=FieldStatus.PRESENT if edu_text else FieldStatus.UNSPECIFIED,
         career_status=career_field_status(entry, minimum),
@@ -313,6 +336,7 @@ class LeverCollector:
                             employment = employment_from_text(
                                 f"{row['text']} Intern", full_description
                             )
+                        deadline = explicit_deadline(full_description)
                         jobs.append(
                             Job(
                                 company=company,
@@ -341,7 +365,12 @@ class LeverCollector:
                                 employment_status=FieldStatus.PRESENT
                                 if employment
                                 else FieldStatus.UNSPECIFIED,
-                                status=RecruitmentStatus.OPEN,
+                                deadline=deadline,
+                                status=(
+                                    RecruitmentStatus.CLOSED
+                                    if deadline is not None and deadline < datetime.now(KST).date()
+                                    else RecruitmentStatus.OPEN
+                                ),
                                 verified_at=datetime.now(UTC),
                                 original_verified=True,
                                 identity_key=f"lever:{site}:{row['id']}",

@@ -5,7 +5,12 @@ import httpx
 import pytest
 
 from gujigi.bot import GujigiBot
-from gujigi.collectors import LeverCollector, employment_from_text, normalize_greenhouse
+from gujigi.collectors import (
+    LeverCollector,
+    employment_from_text,
+    explicit_deadline,
+    normalize_greenhouse,
+)
 from gujigi.database import Store
 from gujigi.delivery import deliver_pending
 from gujigi.discord_ui import posting_embed
@@ -79,6 +84,31 @@ def test_greenhouse_conversion_internship_is_eligible_when_other_terms_verified(
     )
     assert job.employment_type == "채용연계형 인턴"
     assert eligible(job)[0]
+
+
+def test_only_explicit_valid_deadlines_are_extracted():
+    assert explicit_deadline("지원 마감일: 2099.12.31") is not None
+    assert explicit_deadline("Application deadline: 2099-12-31").isoformat() == "2099-12-31"
+    assert explicit_deadline("채용 시 마감. 2099-12-31 입사 예정") is None
+    assert explicit_deadline("지원 마감: 2099-02-30") is None
+    assert explicit_deadline("12월 6일 마감") is None
+
+
+def test_expired_explicit_deadline_closes_greenhouse_posting():
+    job = normalize_greenhouse(
+        "Example",
+        "example",
+        {
+            "id": 14,
+            "absolute_url": "https://boards.greenhouse.io/example/jobs/14",
+            "title": "Backend Engineer",
+            "content": "Full-time backend role. Application deadline: 2000-01-01.",
+            "location": {"name": "Seoul"},
+        },
+    )
+    assert job.deadline.isoformat() == "2000-01-01"
+    assert job.status == "CLOSED"
+    assert not eligible(job)[0]
 
 
 @pytest.mark.asyncio
