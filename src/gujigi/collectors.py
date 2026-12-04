@@ -1,0 +1,416 @@
+import asyncio
+import json
+import re
+from datetime import UTC, datetime
+from html import unescape
+from html.parser import HTMLParser
+from urllib.parse import urlsplit
+from uuid import UUID
+
+import httpx
+
+from .models import FieldStatus, Job, RecruitmentStatus
+from .policy import (
+    business_type,
+    extract_technologies,
+    mandatory_degree,
+    mandatory_text,
+    minimum_experience,
+)
+
+BOARD = re.compile(r"^[a-zA-Z0-9-]{1,80}$")
+KOREA = re.compile(
+    r"seoul|korea|\ubd80\uc0b0|\uc11c\uc6b8|\uacbd\uae30|\uc778\ucc9c|\ub300\uc804|\ub300\uad6c|\uad11\uc8fc|\uc6b8\uc0b0|\uc138\uc885|\uc81c\uc8fc|\uac15\uc6d0|\ucda9\ubd81|\ucda9\ub0a8|\uc804\ubd81|\uc804\ub0a8|\uacbd\ubd81|\uacbd\ub0a8",
+    re.IGNORECASE,
+)
+
+
+class Text(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.parts = []
+
+    def handle_data(self, data):
+        self.parts.append(data)
+
+
+def plain(html: str) -> str:
+    parser = Text()
+    parser.feed(html)
+    return re.sub(r"\s+", " ", unescape(" ".join(parser.parts))).strip()
+
+
+def career_field_status(entry: bool, minimum: int | None) -> FieldStatus:
+    if entry and minimum is not None and minimum >= 3:
+        return FieldStatus.CONFLICT
+    if entry or minimum is not None:
+        return FieldStatus.PRESENT
+    return FieldStatus.UNSPECIFIED
+
+
+async def bounded_json(client: httpx.AsyncClient, url: str, params: dict | None = None):
+    """Read an official API response with a hard wire-size limit and no redirects."""
+    for attempt in range(2):
+        try:
+            async with client.stream("GET", url, params=params) as response:
+                response.raise_for_status()
+                chunks = bytearray()
+                if response.is_stream_consumed:
+                    if len(response.content) > 8_000_000:
+                        raise ValueError("board response too large")
+                    chunks.extend(response.content)
+                else:
+                    async for chunk in response.aiter_raw():
+                        if len(chunks) + len(chunk) > 8_000_000:
+                            raise ValueError("board response too large")
+                        chunks.extend(chunk)
+                return json.loads(chunks)
+        except httpx.HTTPStatusError as exc:
+            if attempt or exc.response.status_code not in {429, 500, 502, 503, 504}:
+                raise
+            await asyncio.sleep(0.5)
+    raise RuntimeError("unreachable")
+
+
+def normalize_greenhouse(company: str, board: str, row: dict) -> Job:
+    url = row["absolute_url"]
+    parts = urlsplit(url)
+    path = parts.path.strip("/").split("/")
+    if (
+        parts.scheme != "https"
+        or parts.hostname not in {"boards.greenhouse.io", "job-boards.greenhouse.io"}
+        or parts.username is not None
+        or parts.password is not None
+        or parts.port not in (None, 443)
+        or len(path) != 3
+        or path[0].casefold() != board.casefold()
+        or path[1] != "jobs"
+        or not path[2].isdigit()
+        or path[2] != str(row["id"])
+        or parts.query
+        or parts.fragment
+    ):
+        raise ValueError("unexpected Greenhouse posting URL")
+    title = str(row["title"]).strip()
+    description = plain(str(row.get("content") or ""))
+    if len(description) > 12000:
+        raise ValueError("posting too long for safe qualification parsing")
+    if not title or not company.strip() or not description:
+        raise ValueError("incomplete original posting")
+    location = str((row.get("location") or {}).get("name") or "")
+    qualifications = mandatory_text(description).casefold()
+    entry = bool(
+        re.search(r"\uc2e0\uc785|new graduate|entry.level|junior|graduate", title, re.IGNORECASE)
+        or re.search(
+            r"open to new graduates|entry.level applicants|"
+            r"\uc2e0\uc785 \uc9c0\uc6d0 \uac00\ub2a5",
+            qualifications,
+            re.IGNORECASE,
+        )
+    )
+    minimum = minimum_experience(qualifications)
+    edu_text = mandatory_degree(qualifications)
+    full_time = bool(re.search(r"full.time|\uc815\uaddc\uc9c1", qualifications))
+    return Job(
+        company=company.strip(),
+        title=title,
+        url=url,
+        source=f"greenhouse:{board}",
+        external_id=str(row["id"]),
+        location=location,
+        responsibilities=description[:500],
+        technologies=extract_technologies(description),
+        business_type=business_type(description),
+        evidence=[description[:2000]],
+        entry_level=entry if entry else None,
+        min_years=minimum,
+        career_text="\uc2e0\uc785 \uac00\ub2a5"
+        if entry
+        else (f"{minimum}\ub144 \uc774\uc0c1" if minimum is not None else None),
+        education_text=edu_text,
+        employment_type="\uc815\uaddc\uc9c1" if full_time else None,
+        status=RecruitmentStatus.OPEN,
+        verified_at=datetime.now(UTC),
+        education_status=FieldStatus.PRESENT if edu_text else FieldStatus.UNSPECIFIED,
+        career_status=career_field_status(entry, minimum),
+        employment_status=FieldStatus.PRESENT if full_time else FieldStatus.UNSPECIFIED,
+        original_verified=True,
+        identity_key=f"greenhouse:{board}:{row['id']}",
+    )
+
+
+class GreenhouseCollector:
+    name = "greenhouse"
+
+    def __init__(self, boards: dict[str, str], transport=None):
+        self.boards = boards
+        self.transport = transport
+        self.errors = []
+
+    async def collect(self) -> list[Job]:
+        jobs = []
+        async with httpx.AsyncClient(
+            timeout=12,
+            follow_redirects=False,
+            transport=self.transport,
+            headers={
+                "User-Agent": "Gujigi/1.0 personal recruitment discovery",
+                "Accept-Encoding": "identity",
+            },
+        ) as client:
+            for company, board in self.boards.items():
+                if not BOARD.fullmatch(board):
+                    self.errors.append(f"invalid board token: {company}")
+                    continue
+                try:
+                    data = await bounded_json(
+                        client,
+                        f"https://boards-api.greenhouse.io/v1/boards/{board}/jobs",
+                        {"content": "true"},
+                    )
+                    for row in data.get("jobs", []):
+                        location = str((row.get("location") or {}).get("name") or "")
+                        if not KOREA.search(location):
+                            continue
+                        try:
+                            jobs.append(normalize_greenhouse(company, board, row))
+                        except (KeyError, ValueError) as exc:
+                            self.errors.append(f"{board}: invalid posting: {exc}")
+                except (httpx.HTTPError, ValueError, KeyError) as exc:
+                    self.errors.append(f"{board}: {type(exc).__name__}")
+        return jobs
+
+
+class LeverCollector:
+    """Reads only explicitly configured public Lever job boards."""
+
+    name = "lever"
+
+    def __init__(self, sites: dict[str, str], transport=None):
+        self.sites = sites
+        self.transport = transport
+        self.errors = []
+
+    async def collect(self) -> list[Job]:
+        jobs = []
+        async with httpx.AsyncClient(
+            timeout=12,
+            follow_redirects=False,
+            transport=self.transport,
+            headers={
+                "User-Agent": "Gujigi/1.0 personal recruitment discovery",
+                "Accept-Encoding": "identity",
+            },
+        ) as client:
+            for company, site in self.sites.items():
+                if not BOARD.fullmatch(site):
+                    self.errors.append(f"invalid Lever site: {company}")
+                    continue
+                try:
+                    data = await bounded_json(
+                        client, f"https://api.lever.co/v0/postings/{site}", {"mode": "json"}
+                    )
+                    for row in data:
+                        categories = row.get("categories") or {}
+                        location = str(categories.get("location") or "")
+                        if not KOREA.search(location):
+                            continue
+                        url = row.get("hostedUrl") or ""
+                        parsed = urlsplit(url)
+                        path = parsed.path.strip("/").split("/")
+                        if (
+                            parsed.scheme != "https"
+                            or parsed.hostname != "jobs.lever.co"
+                            or parsed.username is not None
+                            or parsed.password is not None
+                            or parsed.port not in (None, 443)
+                            or len(path) != 2
+                            or path[0].casefold() != site.casefold()
+                            or path[1] != str(row["id"])
+                            or parsed.query
+                            or parsed.fragment
+                        ):
+                            self.errors.append(f"{site}: invalid posting URL")
+                            continue
+                        description = plain(
+                            row.get("descriptionPlain") or row.get("description") or ""
+                        )
+                        if len(description) > 12000:
+                            self.errors.append(f"{site}: posting too long")
+                            continue
+                        if not description or not row.get("text"):
+                            self.errors.append(f"{site}: incomplete posting")
+                            continue
+                        commitment = str(categories.get("commitment") or "")
+                        entry = bool(
+                            re.search(
+                                r"\uc2e0\uc785|entry.level|new graduate|junior",
+                                row["text"],
+                                re.IGNORECASE,
+                            )
+                            or re.search(
+                                r"open to new graduates|entry.level applicants|"
+                                r"\uc2e0\uc785 \uc9c0\uc6d0 \uac00\ub2a5",
+                                description,
+                                re.IGNORECASE,
+                            )
+                        )
+                        required_description = mandatory_text(description)
+                        minimum = minimum_experience(required_description)
+                        degree = mandatory_degree(required_description)
+                        full_time = "full" in commitment.casefold()
+                        contract = "contract" in commitment.casefold()
+                        jobs.append(
+                            Job(
+                                company=company,
+                                title=row["text"],
+                                url=url,
+                                source=f"lever:{site}",
+                                external_id=str(row["id"]),
+                                location=location,
+                                responsibilities=description[:500],
+                                technologies=extract_technologies(description),
+                                business_type=business_type(description),
+                                evidence=[description[:2000]],
+                                entry_level=entry if entry else None,
+                                min_years=minimum,
+                                career_text=(
+                                    f"{minimum} years minimum"
+                                    if minimum is not None
+                                    else ("Entry level" if entry else None)
+                                ),
+                                education_text=degree,
+                                education_status=FieldStatus.PRESENT
+                                if degree
+                                else FieldStatus.UNSPECIFIED,
+                                career_status=career_field_status(entry, minimum),
+                                employment_type=commitment if full_time or contract else None,
+                                employment_status=FieldStatus.PRESENT
+                                if commitment
+                                else FieldStatus.UNSPECIFIED,
+                                status=RecruitmentStatus.OPEN,
+                                verified_at=datetime.now(UTC),
+                                original_verified=True,
+                                identity_key=f"lever:{site}:{row['id']}",
+                            )
+                        )
+                except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+                    self.errors.append(f"{site}: {type(exc).__name__}")
+        return jobs
+
+
+def normalize_ashby(company: str, board: str, row: dict) -> Job:
+    if row.get("isListed") is not True:
+        raise ValueError("unlisted Ashby posting")
+    url = str(row["jobUrl"])
+    parts = urlsplit(url)
+    path = parts.path.strip("/").split("/")
+    if (
+        parts.scheme != "https"
+        or parts.hostname != "jobs.ashbyhq.com"
+        or len(path) < 2
+        or path[0].casefold() != board.casefold()
+    ):
+        raise ValueError("unexpected Ashby posting URL")
+    external_id = str(UUID(path[1]))
+    description = plain(str(row.get("descriptionPlain") or row.get("descriptionHtml") or ""))
+    if len(description) > 12000:
+        raise ValueError("posting too long for safe qualification parsing")
+    title = str(row["title"]).strip()
+    if not company.strip() or not title or not description:
+        raise ValueError("incomplete original posting")
+    required = mandatory_text(description)
+    minimum = minimum_experience(required)
+    degree = mandatory_degree(required)
+    entry = bool(
+        re.search(r"\uc2e0\uc785|entry.level|new graduate|junior", title, re.IGNORECASE)
+        or re.search(r"open to new graduates|entry.level applicants", required, re.IGNORECASE)
+    )
+    employment = {
+        "FullTime": "Full-time",
+        "Contract": "Contract",
+        "Intern": "Intern",
+    }.get(str(row.get("employmentType") or ""))
+    if employment == "Intern" and re.search(r"\uc804\ud658|\uc5f0\uacc4|conversion", required):
+        employment = "Conversion-track Intern"
+    location = str(row.get("location") or "")
+    country = str(
+        ((row.get("address") or {}).get("postalAddress") or {}).get("addressCountry") or ""
+    )
+    if not KOREA.search(location) and country.casefold() not in {"kr", "kor", "south korea"}:
+        raise ValueError("outside South Korea")
+    published = row.get("publishedAt")
+    posted_date = datetime.fromisoformat(published).date() if published else None
+    return Job(
+        company=company.strip(),
+        title=title,
+        url=url,
+        source=f"ashby:{board}",
+        external_id=external_id,
+        location=location,
+        responsibilities=description[:500],
+        technologies=extract_technologies(description),
+        business_type=business_type(description),
+        evidence=[description[:2000]],
+        entry_level=entry if entry else None,
+        min_years=minimum,
+        career_text=(
+            f"{minimum} years minimum"
+            if minimum is not None
+            else ("Entry level" if entry else None)
+        ),
+        education_text=degree,
+        education_status=FieldStatus.PRESENT if degree else FieldStatus.UNSPECIFIED,
+        career_status=career_field_status(entry, minimum),
+        employment_type=employment,
+        employment_status=FieldStatus.PRESENT if employment else FieldStatus.UNPARSED,
+        posted_date=posted_date,
+        status=RecruitmentStatus.OPEN,
+        verified_at=datetime.now(UTC),
+        original_verified=True,
+        identity_key=f"ashby:{board}:{external_id}",
+    )
+
+
+class AshbyCollector:
+    """Technical adapter for Ashby's documented public job board endpoint."""
+
+    name = "ashby"
+
+    def __init__(self, boards: dict[str, str], transport=None):
+        self.boards = boards
+        self.transport = transport
+        self.errors: list[str] = []
+
+    async def collect(self) -> list[Job]:
+        jobs = []
+        async with httpx.AsyncClient(
+            timeout=12,
+            follow_redirects=False,
+            transport=self.transport,
+            headers={
+                "User-Agent": "Gujigi/1.0 personal recruitment discovery",
+                "Accept-Encoding": "identity",
+            },
+        ) as client:
+            for company, board in self.boards.items():
+                if not BOARD.fullmatch(board):
+                    self.errors.append(f"invalid Ashby board: {company}")
+                    continue
+                try:
+                    data = await bounded_json(
+                        client, f"https://api.ashbyhq.com/posting-api/job-board/{board}"
+                    )
+                    for row in data.get("jobs", []):
+                        if row.get("isListed") is not True:
+                            continue
+                        try:
+                            jobs.append(normalize_ashby(company, board, row))
+                        except (KeyError, TypeError, ValueError) as exc:
+                            if str(exc) != "outside South Korea":
+                                self.errors.append(
+                                    f"{board}: invalid posting: {type(exc).__name__}"
+                                )
+                except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+                    self.errors.append(f"{board}: {type(exc).__name__}")
+        return jobs

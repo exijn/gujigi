@@ -1,0 +1,213 @@
+from datetime import UTC, datetime
+from types import SimpleNamespace
+
+import pytest
+
+from gujigi.bot import GujigiBot
+from gujigi.database import Store
+from gujigi.delivery import deliver_pending
+from gujigi.models import Category, Job
+
+
+class Channel:
+    def __init__(self):
+        self.guild = SimpleNamespace(me=SimpleNamespace(id=1))
+        self.messages = []
+
+    async def send(self, *, embed, view, allowed_mentions):
+        message = SimpleNamespace(
+            id=100 + len(self.messages),
+            author=self.guild.me,
+            embeds=[embed],
+            view=view,
+        )
+
+        async def edit(**changes):
+            for key, value in changes.items():
+                setattr(message, key, value)
+
+        async def delete():
+            self.messages.remove(message)
+
+        message.edit = edit
+        message.delete = delete
+        self.messages.append(message)
+        return message
+
+    async def history(self, *, limit):
+        for message in self.messages[:limit]:
+            yield message
+
+    async def fetch_message(self, message_id):
+        return next(message for message in self.messages if message.id == message_id)
+
+
+@pytest.mark.asyncio
+async def test_delivery_reconciles_after_recording_gap(tmp_path):
+    store = Store(tmp_path / "jobs.db")
+    await store.initialize()
+    job = Job(
+        company="Example",
+        title="Backend Engineer",
+        url="https://example.com/jobs/4",
+        source="fixture",
+        category=Category.BACKEND,
+        original_verified=True,
+        verified_at=datetime.now(UTC),
+    )
+    job_id, _ = await store.save(job)
+    channel = Channel()
+    assert await deliver_pending(store, {"BACKEND": channel}, allow_fixture=True) == (1, 0)
+    assert len(channel.messages) == 1
+    assert await deliver_pending(store, {"BACKEND": channel}, allow_fixture=True) == (0, 0)
+    async with store.connect() as db:
+        await db.execute(
+            "UPDATE job_messages SET state='SENDING',message_id=NULL WHERE job_id=?",
+            (job_id,),
+        )
+        await db.commit()
+    assert await deliver_pending(store, {"BACKEND": channel}, allow_fixture=True) == (0, 0)
+    assert len(channel.messages) == 1
+    assert await store.sent_messages() == [(job_id, "BACKEND", "100")]
+
+
+@pytest.mark.asyncio
+async def test_unapproved_source_never_reaches_discord(tmp_path):
+    store = Store(tmp_path / "policy.db")
+    await store.initialize()
+    await store.register_source(
+        "ashby",
+        "https://developers.ashbyhq.com/docs/public-job-posting-api",
+        policy_status="POLICY_UNCONFIRMED",
+        enabled=False,
+    )
+    job = Job(
+        company="Example",
+        title="Backend Engineer",
+        url="https://jobs.ashbyhq.com/example/8673f35a-c56f-4250-92be-d2fd1eb6e48f",
+        source="ashby:example",
+        category=Category.BACKEND,
+        original_verified=True,
+        verified_at=datetime.now(UTC),
+    )
+    await store.save(job)
+    channel = Channel()
+    assert await deliver_pending(store, {"BACKEND": channel}) == (0, 0)
+    assert channel.messages == []
+    assert not await store.set_source_enabled("ashby", True)
+
+
+@pytest.mark.asyncio
+async def test_favorite_removal_clears_pending_delivery_atomically(tmp_path):
+    store = Store(tmp_path / "favorites.db")
+    await store.initialize()
+    job = Job(
+        company="Example",
+        title="Backend Engineer",
+        url="https://example.com/jobs/5",
+        source="fixture",
+        category=Category.BACKEND,
+        original_verified=True,
+        verified_at=datetime.now(UTC),
+    )
+    job_id, _ = await store.save(job)
+    await store.favorite(job_id, True)
+    assert await store.is_favorite(job_id)
+    assert (job_id, "FAVORITE", "PENDING", job) in await store.pending_messages()
+    await store.favorite(job_id, False)
+    assert not await store.is_favorite(job_id)
+    assert all(row[1] != "FAVORITE" for row in await store.pending_messages())
+
+
+@pytest.mark.asyncio
+async def test_owner_favorite_interaction_and_unauthorized_rejection(tmp_path):
+    store = Store(tmp_path / "buttons.db")
+    await store.initialize()
+    await store.register_source("greenhouse", "https://developers.greenhouse.io/job-board.html")
+    job = Job(
+        company="Example",
+        title="Backend Engineer",
+        url="https://example.com/jobs/6",
+        source="greenhouse:example",
+        category=Category.BACKEND,
+        original_verified=True,
+        verified_at=datetime.now(UTC),
+    )
+    job_id, _ = await store.save(job)
+    bot = GujigiBot(store, {}, 42, 5)
+    bot._connection.user = SimpleNamespace(id=1)
+    channel = Channel()
+    bot.channels_by_name["\uc990\uaca8\ucc3e\uae30"] = channel
+    replies = []
+
+    async def reply(*args, **kwargs):
+        replies.append((args, kwargs))
+
+    unauthorized = SimpleNamespace(
+        user=SimpleNamespace(id=9),
+        guild=SimpleNamespace(id=5),
+        response=SimpleNamespace(send_message=reply),
+    )
+    owner = SimpleNamespace(
+        user=SimpleNamespace(id=42),
+        guild=SimpleNamespace(id=5),
+        response=SimpleNamespace(defer=reply),
+        followup=SimpleNamespace(send=reply),
+    )
+    try:
+        callback = bot.favorite_callback(job_id)
+        await callback(unauthorized)
+        assert not await store.is_favorite(job_id)
+        await callback(owner)
+        assert await store.is_favorite(job_id)
+        assert len(channel.messages) == 1
+        await callback(owner)
+        assert not await store.is_favorite(job_id)
+        assert await store.message_id(job_id, "FAVORITE") is None
+    finally:
+        await bot.close()
+
+
+@pytest.mark.asyncio
+async def test_daily_summary_reconciles_uncertain_send(tmp_path):
+    class SummaryChannel:
+        def __init__(self):
+            self.messages = []
+
+        async def send(self, content, *, allowed_mentions):
+            message = SimpleNamespace(
+                id=501,
+                content=content,
+                author=SimpleNamespace(id=1),
+                allowed_mentions=allowed_mentions,
+            )
+            self.messages.append(message)
+            return message
+
+        async def history(self, *, limit):
+            for message in self.messages[:limit]:
+                yield message
+
+    store = Store(tmp_path / "summary.db")
+    await store.initialize()
+    bot = GujigiBot(store, {}, 42, 5)
+    bot._connection.user = SimpleNamespace(id=1)
+    channel = SummaryChannel()
+    bot.channels_by_name["\uc218\uc9d1-\uc694\uc57d"] = channel
+    try:
+        await store.prepare_daily_summary("2026-12-04", "<@42> daily summary")
+        assert await bot.send_daily_summary("2026-12-04")
+        assert await bot.send_daily_summary("2026-12-04")
+        assert len(channel.messages) == 1
+        async with store.connect() as db:
+            await db.execute(
+                "UPDATE daily_summaries SET state='SENDING',message_id=NULL "
+                "WHERE local_date='2026-12-04'"
+            )
+            await db.commit()
+        await store.recover_summaries()
+        assert await bot.send_daily_summary("2026-12-04")
+        assert len(channel.messages) == 1
+        assert (await store.daily_summary("2026-12-04"))[0] == "SENT"
+    finally:
+        await bot.close()

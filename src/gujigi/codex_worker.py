@@ -1,0 +1,123 @@
+"""Optional discovery subprocess with a dedicated ChatGPT authentication directory."""
+
+import asyncio
+import json
+import os
+import shutil
+import tempfile
+from pathlib import Path
+
+from pydantic import BaseModel, Field, HttpUrl, ValidationError
+
+
+class Candidate(BaseModel):
+    company: str = Field(min_length=1, max_length=160)
+    title: str = Field(min_length=1, max_length=200)
+    url: HttpUrl
+
+
+class Discovery(BaseModel):
+    candidates: list[Candidate] = Field(max_length=30)
+
+
+SCHEMA = {
+    "type": "object",
+    "properties": {
+        "candidates": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "company": {"type": "string"},
+                    "title": {"type": "string"},
+                    "url": {"type": "string"},
+                },
+                "required": ["company", "title", "url"],
+                "additionalProperties": False,
+            },
+        }
+    },
+    "required": ["candidates"],
+    "additionalProperties": False,
+}
+
+
+async def bounded_output(process, limit: int = 512_000) -> bytes:
+    chunks = bytearray()
+    while chunk := await process.stdout.read(65536):
+        if len(chunks) + len(chunk) > limit:
+            raise ValueError("Codex output exceeded limit")
+        chunks.extend(chunk)
+    await process.wait()
+    return bytes(chunks)
+
+
+async def discover(auth_directory: Path, *, expanded: bool = False, timeout: int = 120):
+    auth_directory = auth_directory.resolve()
+    if not auth_directory.is_dir() or not (auth_directory / "auth.json").is_file():
+        return "UNAVAILABLE", []
+    executable = shutil.which("codex")
+    if executable is None:
+        return "UNAVAILABLE", []
+    with tempfile.TemporaryDirectory(prefix="gujigi-codex-") as directory:
+        workspace = Path(directory)
+        schema = workspace / "schema.json"
+        schema.write_text(json.dumps(SCHEMA), encoding="utf-8")
+        prompt = (
+            "Find a small set of current South Korean IT recruitment postings. "
+            "Include entry-level or roles accepting up to two years and no mandatory "
+            "degree above high school. Return company, title and original application URL. "
+            "Do not invent postings. Return an empty candidates list when uncertain."
+        )
+        if expanded:
+            prompt += " Include DevOps, platform engineering and IT product management."
+        environment = {
+            "CODEX_HOME": str(auth_directory),
+            "PATH": os.environ.get("PATH", ""),
+            "SYSTEMROOT": os.environ.get("SYSTEMROOT", ""),
+            "TEMP": str(workspace),
+            "TMP": str(workspace),
+        }
+        process = await asyncio.create_subprocess_exec(
+            executable,
+            "--search",
+            "exec",
+            "--ephemeral",
+            "--sandbox",
+            "read-only",
+            "--skip-git-repo-check",
+            "--output-schema",
+            str(schema),
+            "--json",
+            "-C",
+            str(workspace),
+            prompt,
+            cwd=workspace,
+            env=environment,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        try:
+            output = await asyncio.wait_for(bounded_output(process), timeout)
+        except TimeoutError:
+            process.kill()
+            await process.wait()
+            return "TIMEOUT", []
+        except ValueError:
+            process.kill()
+            await process.wait()
+            return "INVALID", []
+        if process.returncode != 0:
+            return "FAILED", []
+        try:
+            events = [json.loads(line) for line in output.splitlines()]
+            messages = [
+                event["item"]["text"]
+                for event in events
+                if event.get("type") == "item.completed"
+                and event.get("item", {}).get("type") == "agent_message"
+            ]
+            parsed = Discovery.model_validate_json(messages[-1])
+        except (ValueError, KeyError, IndexError, ValidationError):
+            return "INVALID", []
+        return "SUCCESS", parsed.candidates

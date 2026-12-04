@@ -1,0 +1,200 @@
+import re
+
+from .models import Category, Job, RecruitmentStatus
+
+BACKEND = re.compile(
+    r"backend|back-end|server (?:engineer|developer)|\ubc31\uc5d4\ub4dc|\uc11c\ubc84 \uac1c\ubc1c|(?:java|kotlin|spring) \uac1c\ubc1c",
+    re.IGNORECASE,
+)
+DEVOPS = re.compile(
+    r"\b(?:devops|sre|site reliability|platform engineer|cloud engineer)\b|\ub370\ube0c\uc635\uc2a4|\ud074\ub77c\uc6b0\ub4dc \uc5d4\uc9c0\ub2c8\uc5b4|\uc778\ud504\ub77c \uc5d4\uc9c0\ub2c8\uc5b4",
+    re.IGNORECASE,
+)
+PM = re.compile(
+    r"\b(?:technical |product |project )?(?:pm|po)\b|\uc11c\ube44\uc2a4 \uae30\ud68d|\ud504\ub85c\uc81d\ud2b8 \uad00\ub9ac",
+    re.IGNORECASE,
+)
+JUNIOR = re.compile(
+    r"\uc2e0\uc785|\uc8fc\ub2c8\uc5b4|junior|graduate|software engineer|\uc18c\ud504\ud2b8\uc6e8\uc5b4 \uac1c\ubc1c",
+    re.IGNORECASE,
+)
+IT_TITLE = re.compile(
+    r"\b(?:backend|back.end|software|developer|devops|sre|platform|cloud|"
+    r"infrastructure|full.?stack|web engineer|data engineer|technical pm|"
+    r"product manager|product owner|it project)\b|"
+    r"\ubc31\uc5d4\ub4dc|\uac1c\ubc1c\uc790|\uc18c\ud504\ud2b8\uc6e8\uc5b4|"
+    r"\ub370\ube0c\uc635\uc2a4|\ud074\ub77c\uc6b0\ub4dc|\uc778\ud504\ub77c|"
+    r"\uc11c\ube44\uc2a4 \uae30\ud68d|\uc6f9 \uac1c\ubc1c|\ud480\uc2a4\ud0dd",
+    re.IGNORECASE,
+)
+NON_ENGINEERING_TITLE = re.compile(
+    r"\b(?:marketing|evangelist|advocate|developer relations|sales|recruiter|"
+    r"business development|customer success|community manager)\b|"
+    r"\ub9c8\ucf00\ud305|\uc601\uc5c5|\ucc44\uc6a9 \ub2f4\ub2f9",
+    re.IGNORECASE,
+)
+PM_CONTEXT = re.compile(
+    r"technical|product|software|\bit\b|digital|platform|"
+    r"\uc11c\ube44\uc2a4|\uc18c\ud504\ud2b8\uc6e8\uc5b4|\ud50c\ub7ab\ud3fc|\ub514\uc9c0\ud138",
+    re.IGNORECASE,
+)
+SENIOR = re.compile(
+    r"\b(?:senior|staff|principal|lead|director|head of)\b|\uc2dc\ub2c8\uc5b4|\ucc45\uc784|\uc218\uc11d",
+    re.IGNORECASE,
+)
+DEGREE = re.compile(
+    r"(?:\brequired\s*:\s*)?(?:\uc804\ubb38\ub300|\uc804\ubb38\ud559\uc0ac|\ud559\uc0ac|\ub300\uc878|"
+    r"\ub300\ud559\uad50? \uc878\uc5c5|4\ub144\uc81c|associate degree|bachelor.?s? degree|"
+    r"college degree|university degree|\bBA\b|\bBS\b|\bB\.A\.|\bB\.S\.)"
+    r"[^.;\n]{0,30}(?:\ud544\uc218|\uc774\uc0c1|required|must|minimum)|"
+    r"\brequired\s*:\s*(?:associate|bachelor|college|university)\b[^.;\n]{0,30}degree",
+    re.IGNORECASE,
+)
+
+
+def mandatory_text(description: str) -> str:
+    """Exclude later preference sections when extracting mandatory requirements."""
+    return re.split(
+        r"\bpreferred qualifications\b|\bnice to have\b|\bpreferred skills\b|"
+        r"\uc6b0\ub300\uc0ac\ud56d|\uc6b0\ub300 \uc694\uac74",
+        description,
+        maxsplit=1,
+        flags=re.IGNORECASE,
+    )[0]
+
+
+def minimum_experience(description: str) -> int | None:
+    required = mandatory_text(description)
+    expressions = (
+        r"(\d{1,2})\s*\+\s*years?",
+        r"(\d{1,2})\s*[-–~]\s*\d{1,2}\s*years?",
+        r"at least\s+(\d{1,2})\s+years?",
+        r"(?<![-–~])(\d{1,2})\s*years?\s+(?:of\s+)?(?:professional\s+)?experience",
+        r"(\d{1,2})\s*\ub144\s*\uc774\uc0c1",
+        r"\uacbd\ub825\s*(\d{1,2})\s*[-–~]\s*\d{1,2}\s*\ub144",
+        r"\uacbd\ub825\s*(\d{1,2})\s*\ub144(?!\s*\uc774\ud558)",
+    )
+    values = [
+        int(match.group(1))
+        for expression in expressions
+        for match in re.finditer(expression, required, re.IGNORECASE)
+    ]
+    return max(values) if values else None
+
+
+def mandatory_degree(description: str) -> str | None:
+    match = DEGREE.search(mandatory_text(description))
+    return match.group() if match else None
+
+
+def classify(title: str, body: str = "") -> Category:
+    if DEVOPS.search(title):
+        return Category.DEVOPS
+    if PM.search(title) and PM_CONTEXT.search(f"{title} {body}"):
+        return Category.PM
+    if BACKEND.search(title):
+        return Category.BACKEND
+    if is_it_role(title) and (
+        JUNIOR.search(title)
+        or re.search(r"\b(?:junior.level|entry.level)\b|\uc2e0\uc785", body, re.IGNORECASE)
+    ):
+        return Category.JUNIOR
+    return Category.OTHER
+
+
+def is_it_role(title: str) -> bool:
+    return bool(IT_TITLE.search(title)) and not is_excluded_role(title)
+
+
+def is_excluded_role(title: str) -> bool:
+    return bool(NON_ENGINEERING_TITLE.search(title))
+
+
+def matches_keyword(title: str, word: str) -> bool:
+    word = word.strip()
+    if not word or len(word) > 80:
+        return False
+    if all(character.isascii() for character in word):
+        return bool(re.search(rf"(?<!\w){re.escape(word)}(?!\w)", title, re.IGNORECASE))
+    return word.casefold() in title.casefold()
+
+
+TECHNOLOGIES = (
+    ("Spring Boot", r"\bspring[ -]?boot\b"),
+    ("Java", r"\bjava\b"),
+    ("Kotlin", r"\bkotlin\b"),
+    ("Spring", r"\bspring\b"),
+    ("JPA", r"\bjpa\b"),
+    ("Hibernate", r"\bhibernate\b"),
+    ("QueryDSL", r"\bquerydsl\b"),
+    ("GraphQL", r"\bgraphql\b"),
+    ("REST API", r"\brest(?:ful)?\s+apis?\b"),
+    ("MySQL", r"\bmysql\b"),
+    ("MariaDB", r"\bmariadb\b"),
+    ("PostgreSQL", r"\bpostgres(?:ql)?\b"),
+    ("Redis", r"\bredis\b"),
+    ("Docker", r"\bdocker\b"),
+    ("Kubernetes", r"\bkubernetes\b"),
+    ("Linux", r"\blinux\b"),
+    ("AWS", r"\baws\b"),
+    ("GCP", r"\bgcp\b"),
+    ("Nginx", r"\bnginx\b"),
+    ("Terraform", r"\bterraform\b"),
+    ("Ansible", r"\bansible\b"),
+    ("Python", r"\bpython\b"),
+    ("Go", r"\bgo\b"),
+    ("TypeScript", r"\btypescript\b"),
+)
+
+
+def extract_technologies(description: str) -> list[str]:
+    found = [
+        name for name, pattern in TECHNOLOGIES if re.search(pattern, description, re.IGNORECASE)
+    ]
+    if "Spring Boot" in found and "Spring" in found:
+        found.remove("Spring")
+    return found
+
+
+def business_type(description: str) -> str | None:
+    patterns = (
+        ("파견", r"\ud30c\uacac|dispatch"),
+        ("SM", r"\bSM\b|\uc2dc\uc2a4\ud15c \uc6b4\uc601"),
+        ("SI", r"\bSI\b|\uc2dc\uc2a4\ud15c \ud1b5\ud569"),
+        ("외주", r"\uc678\uc8fc|outsourc"),
+        ("자사 서비스", r"\uc790\uc0ac \uc11c\ube44\uc2a4|in.house (?:product|service)"),
+    )
+    return next(
+        (label for label, pattern in patterns if re.search(pattern, description, re.IGNORECASE)),
+        None,
+    )
+
+
+def eligible(job: Job) -> tuple[bool, str]:
+    if job.status == RecruitmentStatus.CLOSED:
+        return False, "closed"
+    if SENIOR.search(job.title) and job.entry_level is not True:
+        return False, "senior-only role"
+    if job.min_years is not None and job.min_years >= 3:
+        return False, "minimum career exceeds two years"
+    if job.entry_level is False and job.min_years is None:
+        return False, "entry level excluded"
+    education = job.education_text or ""
+    if mandatory_degree(education):
+        return False, "mandatory degree"
+    if not education and mandatory_degree(" ".join(job.evidence)):
+        return False, "mandatory degree in original text"
+    employment = (job.employment_type or "").casefold()
+    if not employment:
+        return False, "unverified employment type"
+    if ("\uc778\ud134" in employment or "intern" in employment) and not re.search(
+        r"\uc804\ud658|\uc5f0\uacc4|conversion", employment
+    ):
+        return False, "internship without conversion"
+    if not re.search(
+        r"full[ -]?time|contract|permanent|fixed[ -]?term|"
+        r"\uc815\uaddc\uc9c1|\uacc4\uc57d\uc9c1|\ucc44\uc6a9\uc5f0\uacc4\ud615",
+        employment,
+    ):
+        return False, "unsupported employment type"
+    return True, "eligible"

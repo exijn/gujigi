@@ -1,0 +1,41 @@
+# 운영 및 복구
+
+## 시작 조건
+
+실제 봇 토큰, 소유자 ID, 대상 서버 초대, 아홉 채널과 권한, 유효한 기업 채용 게시판, 운영 서버 여유 자원을 확인한 뒤 시작합니다. `.env`는 저장소에 넣지 않습니다. 봇 권한은 View Channel, Send Messages, Embed Links, Read Message History가 필요하며 관리자 권한과 privileged intent는 요구하지 않습니다.
+
+```sh
+docker compose config --quiet
+docker compose build gujigi
+docker compose up -d gujigi
+docker compose ps
+docker compose logs --tail=100 gujigi
+docker compose restart gujigi
+docker compose stop gujigi
+```
+
+수동 수집은 소유자가 Discord `봇-관리` 채널에서 `/collect`를 사용합니다. 로컬에서 인증 없이 확인하려면 `uv run gujigi collect --database data/local.db --board Company=verified-board-token`을 사용합니다. Fixture DB를 운영 DB와 혼용하지 않습니다.
+
+## SQLite 백업과 복원
+
+```sh
+docker compose exec gujigi gujigi backup --database /app/data/gujigi.db --target /app/data/backup-YYYY-MM-DD.db
+```
+
+백업 파일을 별도 안전한 위치로 옮겨 보관합니다. 복원 시 구직이만 중지하고 새 빈 볼륨에 백업을 복사하여 `PRAGMA integrity_check`와 공고 수를 먼저 확인한 뒤, 데이터 경로를 안전하게 전환합니다. 실행 중인 WAL 파일만 단독 복사하지 않습니다. 다른 Compose 프로젝트나 시스템 서비스를 건드리지 않습니다.
+
+## Codex 작업자
+
+선택형 작업자는 별도 인증이 완료되고 구독 기반 비대화형 검색이 실제로 검증된 경우에만 시작합니다.
+
+```sh
+docker compose --profile codex run --rm --no-deps --entrypoint codex collector-worker login --device-auth
+docker compose --profile codex up -d collector-worker
+docker compose --profile codex logs --tail=100 collector-worker
+```
+
+첫 명령은 전용 인증 볼륨에 공식 로그인 상태를 만듭니다. 웹에 표시되는 코드는 사용자 본인이 공식 절차에서 입력해야 합니다. 다른 프로젝트의 인증 파일을 복사하지 않습니다. `CODEX_ENABLED=true`는 작업자가 실제 준비된 후에만 설정합니다. 인증 실패나 사용량 제한은 일반 수집을 중단시키지 않아야 합니다.
+
+## 장애 처리
+
+`/status`에서 최근 실행과 전송 대기를 확인합니다. 전송 상태가 `UNCERTAIN`이면 최근 봇 메시지의 `Gujigi job:<id>` 표식으로 재조정합니다. 표식을 찾지 못하면 중복 전송 방지를 위해 자동 재발송하지 않으므로 운영자가 Discord 기록을 확인해야 합니다. 수집원이 오류를 반환하거나 응답이 불완전하면 마감으로 간주하지 않습니다. 로그에는 토큰, 쿠키, 인증 헤더를 남기지 않습니다.

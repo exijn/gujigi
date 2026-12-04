@@ -1,0 +1,652 @@
+import sqlite3
+from contextlib import asynccontextmanager
+from datetime import UTC, date, datetime
+from pathlib import Path
+
+import aiosqlite
+
+from .models import Job
+from .schedule import KST
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS schema_migrations(version INTEGER PRIMARY KEY);
+INSERT OR IGNORE INTO schema_migrations(version) VALUES(1);
+CREATE TABLE IF NOT EXISTS jobs(
+    id INTEGER PRIMARY KEY,
+    identity_key TEXT UNIQUE,
+    url TEXT NOT NULL UNIQUE,
+    data TEXT NOT NULL,
+    status TEXT NOT NULL,
+    discovered_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    verified_at TEXT
+);
+CREATE TABLE IF NOT EXISTS job_sources(
+    job_id INTEGER NOT NULL REFERENCES jobs(id),
+    source TEXT NOT NULL,
+    external_id TEXT,
+    url TEXT NOT NULL,
+    UNIQUE(source, external_id),
+    UNIQUE(job_id, source, url)
+);
+CREATE TABLE IF NOT EXISTS job_messages(
+    job_id INTEGER NOT NULL REFERENCES jobs(id),
+    destination TEXT NOT NULL,
+    state TEXT NOT NULL CHECK(state IN ('PENDING','SENDING','SENT','UNCERTAIN')),
+    message_id TEXT,
+    PRIMARY KEY(job_id,destination)
+);
+CREATE TABLE IF NOT EXISTS favorites(
+    job_id INTEGER PRIMARY KEY REFERENCES jobs(id),
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS collection_runs(
+    id INTEGER PRIMARY KEY,
+    started_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    ended_at TEXT,
+    status TEXT NOT NULL,
+    details TEXT NOT NULL DEFAULT '{}'
+);
+CREATE TABLE IF NOT EXISTS keywords(
+    category TEXT NOT NULL,
+    word TEXT NOT NULL,
+    PRIMARY KEY(category,word)
+);
+CREATE TABLE IF NOT EXISTS sources(
+    name TEXT PRIMARY KEY,
+    policy_status TEXT NOT NULL,
+    evidence_url TEXT,
+    enabled INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS deadline_reminders(
+    job_id INTEGER NOT NULL REFERENCES jobs(id),
+    deadline TEXT NOT NULL,
+    days_before INTEGER NOT NULL,
+    sent_at TEXT,
+    PRIMARY KEY(job_id,deadline,days_before)
+);
+"""
+
+
+class Store:
+    def __init__(self, path):
+        self.path = Path(path)
+
+    @asynccontextmanager
+    async def connect(self):
+        async with aiosqlite.connect(self.path) as db:
+            await db.execute("PRAGMA foreign_keys=ON")
+            await db.execute("PRAGMA busy_timeout=5000")
+            yield db
+
+    async def initialize(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        async with self.connect() as db:
+            await db.execute("PRAGMA journal_mode=WAL")
+            await db.executescript(SCHEMA)
+            await db.commit()
+            versions = await db.execute_fetchall("SELECT MAX(version) FROM schema_migrations")
+            if versions[0][0] < 2:
+                await db.execute("BEGIN IMMEDIATE")
+                try:
+                    await db.execute("ALTER TABLE sources ADD COLUMN verified_at TEXT")
+                    await db.execute("ALTER TABLE sources ADD COLUMN rate_limit_seconds REAL")
+                    await db.execute("ALTER TABLE sources ADD COLUMN limitations TEXT")
+                    await db.execute("INSERT INTO schema_migrations(version) VALUES(2)")
+                    await db.commit()
+                except Exception:
+                    await db.rollback()
+                    raise
+            versions = await db.execute_fetchall("SELECT MAX(version) FROM schema_migrations")
+            if versions[0][0] < 3:
+                await db.execute("BEGIN IMMEDIATE")
+                try:
+                    await db.execute(
+                        "CREATE TABLE daily_summaries("
+                        "local_date TEXT PRIMARY KEY, "
+                        "state TEXT NOT NULL CHECK(state IN "
+                        "('PENDING','SENDING','SENT','UNCERTAIN')), "
+                        "content TEXT NOT NULL, message_id TEXT)"
+                    )
+                    await db.execute("INSERT INTO schema_migrations(version) VALUES(3)")
+                    await db.commit()
+                except Exception:
+                    await db.rollback()
+                    raise
+            versions = await db.execute_fetchall("SELECT MAX(version) FROM schema_migrations")
+            if versions[0][0] < 4:
+                await db.execute("BEGIN IMMEDIATE")
+                try:
+                    await db.execute("ALTER TABLE jobs ADD COLUMN attempted_at TEXT")
+                    await db.execute("UPDATE jobs SET attempted_at=verified_at")
+                    await db.execute("INSERT INTO schema_migrations(version) VALUES(4)")
+                    await db.commit()
+                except Exception:
+                    await db.rollback()
+                    raise
+            versions = await db.execute_fetchall("SELECT MAX(version) FROM schema_migrations")
+            if versions[0][0] < 5:
+                await db.execute("BEGIN IMMEDIATE")
+                try:
+                    await db.execute(
+                        "ALTER TABLE collection_runs ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0"
+                    )
+                    await db.execute("INSERT INTO schema_migrations(version) VALUES(5)")
+                    await db.commit()
+                except Exception:
+                    await db.rollback()
+                    raise
+
+    async def save(self, job: Job) -> tuple[int, bool]:
+        if not job.original_verified or job.verified_at is None:
+            raise ValueError("unverified posting")
+        async with self.connect() as db:
+            await db.execute("BEGIN IMMEDIATE")
+            try:
+                current = None
+                if job.external_id:
+                    current = await db.execute_fetchall(
+                        "SELECT job_id FROM job_sources WHERE source=? AND external_id=?",
+                        (job.source, job.external_id),
+                    )
+                if job.identity_key:
+                    current = current or await db.execute_fetchall(
+                        "SELECT id FROM jobs WHERE identity_key=?", (job.identity_key,)
+                    )
+                if not current:
+                    current = await db.execute_fetchall(
+                        "SELECT id FROM jobs WHERE url=?", (str(job.url),)
+                    )
+                created = not current
+                if created:
+                    cursor = await db.execute(
+                        "INSERT INTO jobs(identity_key,url,data,status,verified_at,attempted_at) "
+                        "VALUES(?,?,?,?,?,?)",
+                        (
+                            job.identity_key,
+                            str(job.url),
+                            job.model_dump_json(),
+                            job.status.value,
+                            job.verified_at.isoformat(),
+                            job.verified_at.isoformat(),
+                        ),
+                    )
+                    job_id = cursor.lastrowid
+                else:
+                    job_id = current[0][0]
+                    await db.execute(
+                        "UPDATE jobs SET url=?,data=?,status=?,verified_at=?,attempted_at=? "
+                        "WHERE id=?",
+                        (
+                            str(job.url),
+                            job.model_dump_json(),
+                            job.status.value,
+                            job.verified_at.isoformat(),
+                            job.verified_at.isoformat(),
+                            job_id,
+                        ),
+                    )
+                await db.execute(
+                    "INSERT OR IGNORE INTO job_sources(job_id,source,external_id,url) VALUES(?,?,?,?)",
+                    (job_id, job.source, job.external_id, str(job.url)),
+                )
+                if created:
+                    await db.execute(
+                        "INSERT INTO job_messages(job_id,destination,state) VALUES(?,?,?)",
+                        (job_id, (job.category.value if job.category else "OTHER"), "PENDING"),
+                    )
+                await db.commit()
+                return job_id, created
+            except Exception:
+                await db.rollback()
+                raise
+
+    async def add(self, job: Job) -> bool:
+        _, created = await self.save(job)
+        return created
+
+    async def find_job_id(self, job: Job) -> int | None:
+        async with self.connect() as db:
+            if job.external_id:
+                rows = await db.execute_fetchall(
+                    "SELECT job_id FROM job_sources WHERE source=? AND external_id=?",
+                    (job.source, job.external_id),
+                )
+                if rows:
+                    return rows[0][0]
+            if job.identity_key:
+                rows = await db.execute_fetchall(
+                    "SELECT id FROM jobs WHERE identity_key=?", (job.identity_key,)
+                )
+                if rows:
+                    return rows[0][0]
+            rows = await db.execute_fetchall("SELECT id FROM jobs WHERE url=?", (str(job.url),))
+            return rows[0][0] if rows else None
+
+    async def should_recheck(self, job_id: int, today: date) -> bool:
+        async with self.connect() as db:
+            rows = await db.execute_fetchall(
+                "SELECT COALESCE(j.attempted_at,j.verified_at), f.job_id FROM jobs j "
+                "LEFT JOIN favorites f ON f.job_id=j.id WHERE j.id=?",
+                (job_id,),
+            )
+        if not rows:
+            return True
+        attempted_at, favorite_id = rows[0]
+        if not attempted_at:
+            return True
+        age = (today - datetime.fromisoformat(attempted_at).astimezone(KST).date()).days
+        if favorite_id is not None:
+            return age >= 1
+        return age >= 7 and job_id % 7 == today.toordinal() % 7
+
+    async def mark_unseen_attempts(self, source: str, seen_urls: set[str], today: date) -> int:
+        """Record successful feed checks without claiming that absent jobs have closed."""
+        updated = 0
+        async with self.connect() as db:
+            rows = await db.execute_fetchall(
+                "SELECT j.id,j.url,COALESCE(j.attempted_at,j.verified_at),f.job_id "
+                "FROM jobs j LEFT JOIN favorites f ON f.job_id=j.id "
+                "WHERE j.status!='CLOSED' AND EXISTS "
+                "(SELECT 1 FROM job_sources s WHERE s.job_id=j.id AND s.source LIKE ?)",
+                (f"{source}:%",),
+            )
+            for job_id, url, attempted, favorite_id in rows:
+                if url in seen_urls:
+                    continue
+                age = (
+                    (today - datetime.fromisoformat(attempted).astimezone(KST).date()).days
+                    if attempted
+                    else 999
+                )
+                due = (
+                    age >= 1
+                    if favorite_id is not None
+                    else (age >= 7 and job_id % 7 == today.toordinal() % 7)
+                )
+                if due:
+                    await db.execute(
+                        "UPDATE jobs SET attempted_at=? WHERE id=?",
+                        (datetime.now(UTC).isoformat(), job_id),
+                    )
+                    updated += 1
+            await db.commit()
+        return updated
+
+    async def counts(self):
+        async with self.connect() as db:
+            jobs = (await db.execute_fetchall("SELECT COUNT(*) FROM jobs"))[0][0]
+            pending = (
+                await db.execute_fetchall("SELECT COUNT(*) FROM job_messages WHERE state!='SENT'")
+            )[0][0]
+            return jobs, pending
+
+    async def statistics(self) -> dict[str, int]:
+        queries = {
+            "jobs": "SELECT COUNT(*) FROM jobs",
+            "sent": "SELECT COUNT(*) FROM job_messages WHERE state='SENT'",
+            "pending": "SELECT COUNT(*) FROM job_messages WHERE state!='SENT'",
+            "favorites": "SELECT COUNT(*) FROM favorites",
+            "runs": "SELECT COUNT(*) FROM collection_runs",
+        }
+        async with self.connect() as db:
+            return {
+                name: (await db.execute_fetchall(query))[0][0] for name, query in queries.items()
+            }
+
+    async def latest_run(self) -> tuple[str, str] | None:
+        async with self.connect() as db:
+            rows = await db.execute_fetchall(
+                "SELECT status,started_at FROM collection_runs ORDER BY id DESC LIMIT 1"
+            )
+            return rows[0] if rows else None
+
+    async def pending_messages(self):
+        async with self.connect() as db:
+            rows = await db.execute_fetchall(
+                """SELECT m.job_id,m.destination,m.state,j.data
+                   FROM job_messages m JOIN jobs j ON j.id=m.job_id
+                   WHERE m.state IN ('PENDING','UNCERTAIN') ORDER BY m.job_id"""
+            )
+        return [
+            (job_id, destination, state, Job.model_validate_json(data))
+            for job_id, destination, state, data in rows
+        ]
+
+    async def mark_sending(self, job_id: int, destination: str) -> bool:
+        async with self.connect() as db:
+            cursor = await db.execute(
+                """UPDATE job_messages SET state='SENDING'
+                   WHERE job_id=? AND destination=? AND state='PENDING'""",
+                (job_id, destination),
+            )
+            await db.commit()
+            return cursor.rowcount == 1
+
+    async def mark_sent(self, job_id: int, destination: str, message_id: int):
+        async with self.connect() as db:
+            await db.execute(
+                """UPDATE job_messages SET state='SENT',message_id=?
+                   WHERE job_id=? AND destination=? AND state='SENDING'""",
+                (str(message_id), job_id, destination),
+            )
+            await db.commit()
+
+    async def mark_uncertain(self, job_id: int, destination: str):
+        async with self.connect() as db:
+            await db.execute(
+                """UPDATE job_messages SET state='UNCERTAIN'
+                   WHERE job_id=? AND destination=? AND state='SENDING'""",
+                (job_id, destination),
+            )
+            await db.commit()
+
+    async def mark_reconciled(self, job_id: int, destination: str, message_id: int):
+        async with self.connect() as db:
+            await db.execute(
+                "UPDATE job_messages SET state='SENT',message_id=? "
+                "WHERE job_id=? AND destination=? AND state='UNCERTAIN'",
+                (str(message_id), job_id, destination),
+            )
+            await db.commit()
+
+    async def recover_sending(self):
+        async with self.connect() as db:
+            await db.execute("UPDATE job_messages SET state='UNCERTAIN' WHERE state='SENDING'")
+            await db.commit()
+
+    async def prepare_daily_summary(self, local_date: str, content: str):
+        async with self.connect() as db:
+            await db.execute(
+                "INSERT OR IGNORE INTO daily_summaries(local_date,state,content) "
+                "VALUES(?,'PENDING',?)",
+                (local_date, content),
+            )
+            await db.commit()
+
+    async def daily_summary(self, local_date: str):
+        async with self.connect() as db:
+            rows = await db.execute_fetchall(
+                "SELECT state,content,message_id FROM daily_summaries WHERE local_date=?",
+                (local_date,),
+            )
+            return rows[0] if rows else None
+
+    async def mark_summary_sending(self, local_date: str) -> bool:
+        async with self.connect() as db:
+            cursor = await db.execute(
+                "UPDATE daily_summaries SET state='SENDING' WHERE local_date=? AND state='PENDING'",
+                (local_date,),
+            )
+            await db.commit()
+            return cursor.rowcount == 1
+
+    async def mark_summary_sent(self, local_date: str, message_id: int):
+        async with self.connect() as db:
+            await db.execute(
+                "UPDATE daily_summaries SET state='SENT',message_id=? "
+                "WHERE local_date=? AND state IN ('SENDING','UNCERTAIN')",
+                (str(message_id), local_date),
+            )
+            await db.commit()
+
+    async def mark_summary_uncertain(self, local_date: str):
+        async with self.connect() as db:
+            await db.execute(
+                "UPDATE daily_summaries SET state='UNCERTAIN' "
+                "WHERE local_date=? AND state='SENDING'",
+                (local_date,),
+            )
+            await db.commit()
+
+    async def recover_summaries(self):
+        async with self.connect() as db:
+            await db.execute("UPDATE daily_summaries SET state='UNCERTAIN' WHERE state='SENDING'")
+            await db.commit()
+
+    async def sent_messages(self):
+        async with self.connect() as db:
+            return await db.execute_fetchall(
+                "SELECT job_id,destination,message_id FROM job_messages "
+                "WHERE state='SENT' AND message_id IS NOT NULL"
+            )
+
+    async def job(self, job_id: int) -> Job | None:
+        async with self.connect() as db:
+            rows = await db.execute_fetchall("SELECT data FROM jobs WHERE id=?", (job_id,))
+            return Job.model_validate_json(rows[0][0]) if rows else None
+
+    async def favorite(self, job_id: int, enabled: bool):
+        async with self.connect() as db:
+            await db.execute("BEGIN IMMEDIATE")
+            try:
+                if enabled:
+                    await db.execute("INSERT OR IGNORE INTO favorites(job_id) VALUES(?)", (job_id,))
+                    await db.execute(
+                        "INSERT OR IGNORE INTO job_messages(job_id,destination,state) "
+                        "VALUES(?,'FAVORITE','PENDING')",
+                        (job_id,),
+                    )
+                else:
+                    await db.execute("DELETE FROM favorites WHERE job_id=?", (job_id,))
+                    await db.execute(
+                        "DELETE FROM job_messages WHERE job_id=? AND destination='FAVORITE'",
+                        (job_id,),
+                    )
+                await db.commit()
+            except Exception:
+                await db.rollback()
+                raise
+
+    async def message_id(self, job_id: int, destination: str) -> str | None:
+        async with self.connect() as db:
+            rows = await db.execute_fetchall(
+                "SELECT message_id FROM job_messages WHERE job_id=? AND destination=?",
+                (job_id, destination),
+            )
+            return rows[0][0] if rows else None
+
+    async def clear_message(self, job_id: int, destination: str):
+        async with self.connect() as db:
+            await db.execute(
+                "DELETE FROM job_messages WHERE job_id=? AND destination=?",
+                (job_id, destination),
+            )
+            await db.commit()
+
+    async def is_favorite(self, job_id: int) -> bool:
+        async with self.connect() as db:
+            rows = await db.execute_fetchall("SELECT 1 FROM favorites WHERE job_id=?", (job_id,))
+            return bool(rows)
+
+    async def setting(self, key: str, default: str) -> str:
+        async with self.connect() as db:
+            rows = await db.execute_fetchall("SELECT value FROM settings WHERE key=?", (key,))
+            return rows[0][0] if rows else default
+
+    async def set_setting(self, key: str, value: str):
+        async with self.connect() as db:
+            await db.execute(
+                "INSERT INTO settings(key,value) VALUES(?,?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (key, value),
+            )
+            await db.commit()
+
+    async def keywords(self):
+        async with self.connect() as db:
+            return await db.execute_fetchall(
+                "SELECT category,word FROM keywords ORDER BY category,word"
+            )
+
+    async def add_keyword(self, category: str, word: str):
+        async with self.connect() as db:
+            await db.execute(
+                "INSERT OR IGNORE INTO keywords(category,word) VALUES(?,?)",
+                (category, word),
+            )
+            await db.commit()
+
+    async def remove_keyword(self, category: str, word: str):
+        async with self.connect() as db:
+            await db.execute(
+                "DELETE FROM keywords WHERE category=? AND word=?",
+                (category, word),
+            )
+            await db.commit()
+
+    async def source_rows(self):
+        async with self.connect() as db:
+            return await db.execute_fetchall(
+                "SELECT name,policy_status,enabled FROM sources ORDER BY name"
+            )
+
+    async def source_deliverable(self, source: str) -> bool:
+        name = source.split(":", 1)[0]
+        async with self.connect() as db:
+            rows = await db.execute_fetchall(
+                "SELECT 1 FROM sources WHERE name=? "
+                "AND policy_status='DOCUMENTED_PUBLIC_API' AND enabled=1",
+                (name,),
+            )
+            return bool(rows)
+
+    async def register_source(
+        self,
+        name: str,
+        evidence_url: str,
+        *,
+        policy_status: str = "DOCUMENTED_PUBLIC_API",
+        enabled: bool = True,
+    ):
+        async with self.connect() as db:
+            await db.execute(
+                "INSERT OR IGNORE INTO sources"
+                "(name,policy_status,evidence_url,enabled,verified_at,rate_limit_seconds) "
+                "VALUES(?,?,?,?,?,1.0)",
+                (
+                    name,
+                    policy_status,
+                    evidence_url,
+                    int(enabled),
+                    datetime.now(UTC).date().isoformat(),
+                ),
+            )
+            await db.commit()
+
+    async def set_source_enabled(self, name: str, enabled: bool) -> bool:
+        async with self.connect() as db:
+            cursor = await db.execute(
+                "UPDATE sources SET enabled=? WHERE name=? "
+                "AND policy_status='DOCUMENTED_PUBLIC_API'",
+                (int(enabled), name),
+            )
+            await db.commit()
+            return cursor.rowcount == 1
+
+    async def start_run(self, kind: str, local_date: str) -> int | None:
+        async with self.connect() as db:
+            await db.execute("BEGIN IMMEDIATE")
+            key = f"run:{kind}:{local_date}"
+            rows = await db.execute_fetchall("SELECT value FROM settings WHERE key=?", (key,))
+            if rows:
+                run_id = int(rows[0][0])
+                state = await db.execute_fetchall(
+                    "SELECT status,retry_count FROM collection_runs WHERE id=?", (run_id,)
+                )
+                if state and state[0][0] in {"INTERRUPTED", "FAILED"} and state[0][1] < 1:
+                    await db.execute(
+                        "UPDATE collection_runs SET status='RUNNING',retry_count=retry_count+1 "
+                        "WHERE id=?",
+                        (run_id,),
+                    )
+                    await db.commit()
+                    return run_id
+                await db.rollback()
+                return None
+            cursor = await db.execute(
+                "INSERT INTO collection_runs(status,details) VALUES('RUNNING',?)",
+                (f'{{"kind":"{kind}","date":"{local_date}"}}',),
+            )
+            await db.execute(
+                "INSERT INTO settings(key,value) VALUES(?,?)", (key, str(cursor.lastrowid))
+            )
+            await db.commit()
+            return cursor.lastrowid
+
+    async def start_manual_run(self) -> int:
+        async with self.connect() as db:
+            cursor = await db.execute(
+                "INSERT INTO collection_runs(status,details) VALUES('RUNNING',?)",
+                ('{"kind":"manual"}',),
+            )
+            await db.commit()
+            return cursor.lastrowid
+
+    async def recover_runs(self):
+        async with self.connect() as db:
+            await db.execute(
+                "UPDATE collection_runs SET status='INTERRUPTED' WHERE status='RUNNING'"
+            )
+            await db.commit()
+
+    async def finish_run(self, run_id: int, status: str, details: str):
+        async with self.connect() as db:
+            await db.execute(
+                "UPDATE collection_runs SET status=?,details=?,ended_at=CURRENT_TIMESTAMP WHERE id=?",
+                (status, details, run_id),
+            )
+            await db.commit()
+
+    async def automatic_run_done(self, local_date: str) -> bool:
+        async with self.connect() as db:
+            rows = await db.execute_fetchall(
+                """SELECT 1 FROM collection_runs r JOIN settings s
+                   ON s.value=CAST(r.id AS TEXT)
+                   WHERE s.key=? AND r.status IN ('SUCCESS','PARTIAL_SUCCESS')""",
+                (f"run:automatic:{local_date}",),
+            )
+            return bool(rows)
+
+    async def due_favorites(self, local_date: str):
+        async with self.connect() as db:
+            rows = await db.execute_fetchall(
+                "SELECT j.id,j.data FROM favorites f JOIN jobs j ON j.id=f.job_id "
+                "WHERE j.status!='CLOSED'"
+            )
+            due = []
+            today = date.fromisoformat(local_date)
+            for job_id, data in rows:
+                job = Job.model_validate_json(data)
+                if not job.deadline:
+                    continue
+                days = (job.deadline - today).days
+                if days not in (3, 1):
+                    continue
+                recorded = await db.execute_fetchall(
+                    "SELECT 1 FROM deadline_reminders WHERE job_id=? AND deadline=? "
+                    "AND days_before=?",
+                    (job_id, job.deadline.isoformat(), days),
+                )
+                if not recorded:
+                    due.append((job_id, job, days))
+            return due
+
+    async def mark_reminder(self, job_id: int, deadline: str, days_before: int):
+        async with self.connect() as db:
+            await db.execute(
+                "INSERT OR IGNORE INTO deadline_reminders"
+                "(job_id,deadline,days_before,sent_at) VALUES(?,?,?,CURRENT_TIMESTAMP)",
+                (job_id, deadline, days_before),
+            )
+            await db.commit()
+
+    async def backup(self, target):
+        destination = Path(target)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        async with self.connect() as source:
+            target_db = sqlite3.connect(destination)
+            try:
+                await source.backup(target_db)
+            finally:
+                target_db.close()

@@ -1,0 +1,25 @@
+[project]
+name = "gujigi"
+version = "0.1.0"
+description = "Personal Korean recruitment discovery Discord bot"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = ["aiosqlite>=0.22,<0.23", "beautifulsoup4>=4.13,<5", "discord.py>=2.5,<3", "httpx>=0.28,<0.30", "pydantic>=2,<3", "pydantic-settings>=2,<3", "tzdata>=2025.1"]
+
+[project.scripts]
+gujigi = "gujigi.main:main"
+
+[dependency-groups]
+dev = ["pytest>=8,<10", "pytest-asyncio>=1,<2", "ruff>=0.9,<1"]
+
+[build-system]
+requires = ["uv_build>=0.10,<0.14"]
+build-backend = "uv_build"
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100

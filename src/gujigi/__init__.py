@@ -1,0 +1,1 @@
+"""Gujigi recruitment discovery package."""

@@ -1,0 +1,47 @@
+services:
+  gujigi:
+    build: .
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    volumes:
+      - gujigi-data:/app/data
+      - gujigi-spool:/app/spool
+    mem_limit: 256m
+    cpus: 0.35
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+  collector-worker:
+    profiles: ["codex"]
+    build:
+      context: .
+      dockerfile: Dockerfile.worker
+    restart: unless-stopped
+    volumes:
+      - gujigi-spool:/app/spool
+      - gujigi-codex-auth:/app/auth
+    mem_limit: 768m
+    cpus: 0.75
+    read_only: true
+    tmpfs:
+      - /tmp:size=128m
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+volumes:
+  gujigi-data:
+  gujigi-spool:
+  gujigi-codex-auth:

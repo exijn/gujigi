@@ -1,0 +1,90 @@
+import argparse
+import asyncio
+import json
+import logging
+import os
+from pathlib import Path
+
+from .collection import collect_once
+from .collectors import GreenhouseCollector, LeverCollector
+from .config import Settings
+from .database import Store
+from .models import Job
+
+
+class FixtureCollector:
+    name = "fixture"
+
+    def __init__(self, path):
+        self.path = path
+        self.errors = []
+
+    async def collect(self):
+        data = json.loads(Path(self.path).read_text(encoding="utf-8"))
+        postings = [Job.model_validate(row) for row in data]
+        for posting in postings:
+            posting.source = "fixture"
+            posting.identity_key = None
+        return postings
+
+
+async def run(argv=None):
+    parser = argparse.ArgumentParser(description="Gujigi recruitment collection")
+    parser.add_argument("command", choices=["collect", "bot", "backup"])
+    parser.add_argument("--database", default=os.getenv("DATABASE_PATH", "data/gujigi.db"))
+    parser.add_argument("--target")
+    parser.add_argument("--fixture")
+    parser.add_argument("--board", action="append", default=[])
+    parser.add_argument("--lever", action="append", default=[])
+    args = parser.parse_args(argv)
+    if args.command == "bot":
+        from .bot import make_bot
+
+        bot = make_bot()
+        token = Settings().discord_bot_token
+        await bot.start(token.get_secret_value())
+        return None
+    if args.command == "backup":
+        if not args.target or not Path(args.database).is_file():
+            parser.error("backup requires an existing --database and --target")
+        target = Path(args.target)
+        if target.exists():
+            parser.error("backup target already exists")
+        await Store(args.database).backup(target)
+        print(str(target))
+        return target
+    store = Store(args.database)
+    await store.initialize()
+    collectors = []
+    if args.fixture:
+        collectors.append(FixtureCollector(args.fixture))
+    boards = {}
+    for item in args.board or os.getenv("GREENHOUSE_BOARDS", "").split(","):
+        if "=" in item:
+            company, token = item.split("=", 1)
+            boards[company.strip()] = token.strip()
+    if boards:
+        collectors.append(GreenhouseCollector(boards))
+    lever_sites = {}
+    for item in args.lever or os.getenv("LEVER_SITES", "").split(","):
+        if "=" in item:
+            company, site = item.split("=", 1)
+            lever_sites[company.strip()] = site.strip()
+    if lever_sites:
+        collectors.append(LeverCollector(lever_sites))
+    summary = await collect_once(store, collectors)
+    print(json.dumps(summary.__dict__, ensure_ascii=False))
+    return summary
+
+
+def main():
+    level = os.getenv("LOG_LEVEL", "INFO").upper()
+    logging.basicConfig(
+        level=getattr(logging, level, logging.INFO),
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+    asyncio.run(run())
+
+
+if __name__ == "__main__":
+    main()

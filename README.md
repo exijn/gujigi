@@ -1,0 +1,46 @@
+# 구직이
+
+개인용 국내 IT 채용공고 수집 Discord 봇입니다. 문서화된 공개 채용 게시판 API에서 공고를 읽고, 자격 조건을 확인해 SQLite에 저장합니다. 새 적격 공고는 직무별 채널에 발송합니다.
+
+## 개발
+
+Python 3.12와 uv를 사용합니다.
+
+```powershell
+uv sync --locked
+uv run pytest
+uv run ruff check .
+uv run ruff format --check .
+uv run gujigi collect --database data/local.db --board GitLab=gitlab
+```
+
+`collect` 명령은 Discord 인증 없이 실행됩니다. `--lever Xsolla=xsolla` 형식으로 공개 Lever 게시판을 지정할 수 있습니다. 게시판 토큰은 해당 기업의 공식 채용 페이지에서 확인한 값만 사용하세요. 테스트 fixture는 `--fixture path/to/jobs.json`으로 입력합니다. Fixture 공고는 실제 Discord 채널로 보내지 마세요.
+
+## Discord 설정
+
+`.env.example`을 `.env`로 복사하고 안전한 저장 위치에서 `DISCORD_BOT_TOKEN`과 `OWNER_USER_ID`를 설정합니다. Bot 초대 범위는 `bot`, `applications.commands`이며 대상 채널에서 View Channel, Send Messages, Embed Links, Read Message History 권한이 필요합니다. 여러 서버에 초대했다면 `DISCORD_GUILD_ID`를 설정합니다.
+
+기존 서버에 OVERVIEW 카테고리의 수집-요약·즐겨찾기, JOB LISTINGS 카테고리의 백엔드·주니어-개발·데브옵스·pm-기획·기타-개발, SYSTEM 카테고리의 봇-관리·수집-로그 채널이 있어야 합니다. 카테고리 이름의 이모지 접두사를 허용합니다. 채널은 이름과 카테고리로 자동 확인하며 잘못되거나 중복되면 시작하지 않습니다.
+
+관리 명령은 봇-관리 채널의 소유자만 사용할 수 있습니다. `/collect`, `/status`, `/stats`, `/keywords list|add|remove`, `/sources list|enable|disable`, `/settings show|time`, `/help`를 등록합니다.
+
+## 운영
+
+실제 토큰, 초대, 아홉 채널의 권한, 유효한 수집원이 검증된 뒤에만 봇을 시작합니다.
+
+```sh
+docker compose config
+docker compose build
+docker compose up -d
+docker compose ps
+docker compose logs -f gujigi
+docker compose stop gujigi
+```
+
+SQLite는 Compose의 영속 볼륨에 저장합니다. 백업은 실행 중 DB 파일 복사 대신 SQLite Backup API를 사용합니다. 예: `docker compose exec gujigi gujigi backup --database /app/data/gujigi.db --target /app/data/backup-2026-12-04.db`. 백업 파일은 별도로 안전한 위치에 보관합니다. 복원할 때는 구직이 컨테이너를 중지하고 백업의 무결성과 대상 경로를 확인한 뒤, 새 데이터 볼륨으로 복원하여 먼저 오프라인에서 확인합니다.
+
+AI 검색 작업자는 선택형 `codex` Compose 프로필입니다. 봇에는 전용 인증 저장소가 마운트되지 않으며 작업자는 Discord 토큰과 운영 DB를 받지 않습니다. 공식 `codex login --device-auth` 절차를 작업자의 `/app/auth` 디렉터리에서 별도로 완료하고, 실제 구독 실행과 원문 재검증을 확인하기 전에는 `CODEX_ENABLED=false`로 유지합니다. AI 후보는 구성된 Greenhouse·Lever 게시판의 공식 API에서 동일 원문 URL이 다시 확인될 때만 일반 수집 절차에 들어갑니다.
+
+Greenhouse와 Lever의 문서화된 공개 읽기 API만 수집기로 등록했습니다. 플랫폼별 반복 수집 허용 여부가 불명확한 사이트와 SearXNG·Playwright는 활성화하지 않았습니다. 현재 실측한 GitLab, Xsolla, Sonatus, Seoul Robotics 공개 게시판에서는 완전히 검증된 적격 공고가 0건이었습니다. Discord 실서버 연결과 Codex 구독 실행도 아직 확인되지 않았습니다.
+
+자세한 구조, 수집원 근거, 운영 절차는 [구조](docs/architecture.md), [수집원](docs/sources.md), [운영](docs/operations.md)에 정리했습니다. Ashby 공개 API에서는 적격 후보를 확인했지만 제3자 반복 수집 권한이 확인되지 않아 운영 발송 대상이 아닙니다.

@@ -1,0 +1,89 @@
+from gujigi.models import Category, Job
+from gujigi.policy import (
+    business_type,
+    classify,
+    eligible,
+    extract_technologies,
+    is_it_role,
+    mandatory_degree,
+    mandatory_text,
+    matches_keyword,
+    minimum_experience,
+)
+
+
+def posting(**changes):
+    values = {
+        "company": "Example",
+        "title": "Junior Backend Engineer",
+        "url": "https://example.com/jobs/1",
+        "source": "fixture",
+        "employment_type": "Full-time",
+        "education_text": None,
+    }
+    values.update(changes)
+    return Job(**values)
+
+
+def test_korean_career_and_education_policy():
+    assert eligible(posting(career_text="\uc2e0\uc785", entry_level=True))[0]
+    assert eligible(posting(min_years=2, career_text="\uacbd\ub825 2\ub144 \uc774\uc0c1"))[0]
+    assert not eligible(posting(min_years=3, career_text="\uacbd\ub825 3\ub144 \uc774\uc0c1"))[0]
+    assert eligible(posting(education_text="\ub300\uc878 \uc6b0\ub300"))[0]
+    assert not eligible(posting(education_text="\ub300\uc878 \ud544\uc218"))[0]
+    assert not eligible(posting(education_text="\uc804\ubb38\ub300 \uc774\uc0c1"))[0]
+
+
+def test_employment_scope():
+    assert eligible(posting(employment_type="\uc815\uaddc\uc9c1"))[0]
+    assert eligible(posting(employment_type="\uacc4\uc57d\uc9c1"))[0]
+    assert eligible(posting(employment_type="\ucc44\uc6a9\uc5f0\uacc4\ud615 \uc778\ud134"))[0]
+    assert not eligible(posting(employment_type="\uc77c\ubc18 \uc778\ud134"))[0]
+    assert not eligible(posting(employment_type="Part-time"))[0]
+    assert not eligible(posting(employment_type=None))[0]
+
+
+def test_preferred_experience_does_not_become_mandatory():
+    text = "Required Qualifications: Python. Preferred Qualifications: 5 years experience."
+    assert "5 years" not in mandatory_text(text)
+    assert not eligible(posting(min_years=3, entry_level=True))[0]
+    assert minimum_experience("2+ years shipping production software") == 2
+    assert minimum_experience("At least 3 years of experience") == 3
+    assert minimum_experience("\uacbd\ub825 3\ub144 \uc774\ud558") is None
+    assert minimum_experience("Required: Python. Preferred Qualifications: 5+ years") is None
+    assert mandatory_degree("Bachelor's degree required")
+    assert mandatory_degree("\ub300\ud559 \uc878\uc5c5 \ud544\uc218")
+    assert mandatory_degree("BA required")
+    assert mandatory_degree("Bachelor's degree preferred") is None
+
+
+def test_category_uses_role_not_generic_description():
+    assert classify("Junior Backend Engineer", "PM works with team") == Category.BACKEND
+    assert classify("Junior DevOps Engineer") == Category.DEVOPS
+    assert classify("Software Engineer - Autonomy", "Leveling (Junior/Mid)") == Category.JUNIOR
+    assert classify("Construction PM") == Category.OTHER
+    assert not is_it_role("Junior Business Development Manager")
+    assert is_it_role("Full Stack Developer")
+
+
+def test_technology_boundaries_and_evidence_based_business_type():
+    assert "Java" not in extract_technologies("JavaScript and Golang")
+    assert "Go" not in extract_technologies("Golang")
+    assert extract_technologies("Java, Kotlin, Spring Boot and Redis") == [
+        "Spring Boot",
+        "Java",
+        "Kotlin",
+        "Redis",
+    ]
+    assert business_type("SI project") == "SI"
+    assert (
+        business_type("\uc790\uc0ac \uc11c\ube44\uc2a4 \uac1c\ubc1c")
+        == "\uc790\uc0ac \uc11c\ube44\uc2a4"
+    )
+    assert business_type("standard software company") is None
+    assert matches_keyword("Go Backend Engineer", "Go")
+    assert not matches_keyword("Golang Backend Engineer", "Go")
+    assert (
+        classify("\uc8fc\ub2c8\uc5b4 \uc18c\ud504\ud2b8\uc6e8\uc5b4 \uac1c\ubc1c\uc790")
+        == Category.JUNIOR
+    )
