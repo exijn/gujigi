@@ -55,6 +55,12 @@ def test_preferred_experience_does_not_become_mandatory():
     assert mandatory_degree("\ub300\ud559 \uc878\uc5c5 \ud544\uc218")
     assert mandatory_degree("BA required")
     assert mandatory_degree("Bachelor's degree preferred") is None
+    assert minimum_experience("Three projects; 3 years of experience preferred") is None
+    assert minimum_experience("Preferred: 4+ years of experience") is None
+    assert minimum_experience("\uacbd\ub825 3\ub144 \uc774\uc0c1 \uc6b0\ub300") is None
+    assert mandatory_degree("Engineering degree preferred") is None
+    assert mandatory_degree("\uacf5\ud559 \ud559\uc704 \uc6b0\ub300") is None
+    assert mandatory_degree("Engineering degree, preferred in Computer Science")
 
 
 def test_category_uses_role_not_generic_description():

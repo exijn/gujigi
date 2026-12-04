@@ -302,8 +302,9 @@ class LeverCollector:
                                 re.IGNORECASE,
                             )
                         ]
-                        required_description = mandatory_text(
-                            " ".join([description, *requirement_sections])
+                        required_description = " ".join(
+                            [mandatory_text(description)]
+                            + [mandatory_text(text) for text in requirement_sections]
                         )
                         minimum = minimum_experience(required_description)
                         degree = mandatory_degree(required_description)

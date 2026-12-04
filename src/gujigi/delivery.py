@@ -18,7 +18,7 @@ async def deliver_pending(store, channels, callback_factory=None, *, allow_fixtu
             found = None
             try:
                 async for message in channel.history(limit=100):
-                    if message.author == channel.guild.me and any(
+                    if message.author.id == channel.guild.me.id and any(
                         embed.footer.text == marker for embed in message.embeds
                     ):
                         found = message

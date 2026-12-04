@@ -74,20 +74,43 @@ def minimum_experience(description: str) -> int | None:
         r"\uacbd\ub825\s*(\d{1,2})\s*[-–~]\s*\d{1,2}\s*\ub144",
         r"\uacbd\ub825\s*(\d{1,2})\s*\ub144(?!\s*\uc774\ud558)",
     )
-    values = [
-        int(match.group(1))
-        for expression in expressions
-        for match in re.finditer(expression, required, re.IGNORECASE)
-    ]
+    values = []
+    for expression in expressions:
+        for match in re.finditer(expression, required, re.IGNORECASE):
+            before = required[max(0, match.start() - 35) : match.start()]
+            after = required[match.end() : match.end() + 35]
+            if re.search(
+                r"(?:preferred|nice to have|\uc6b0\ub300)\s*:?\s*$", before, re.IGNORECASE
+            ):
+                continue
+            if re.match(
+                r"\s*(?:of experience|\uc774\uc0c1|\uc774\ud558)?\s*(?:is\s+)?"
+                r"(?:preferred|nice to have|\uc6b0\ub300)\b",
+                after,
+                re.IGNORECASE,
+            ):
+                continue
+            values.append(int(match.group(1)))
     return max(values) if values else None
 
 
 def mandatory_degree(description: str) -> str | None:
     required = mandatory_text(description)
-    match = DEGREE.search(required) or re.search(
-        r"\b(?:engineering degree|degree in engineering)\b", required, re.IGNORECASE
-    )
-    return match.group() if match else None
+    match = DEGREE.search(required)
+    if match:
+        return match.group()
+    for match in re.finditer(
+        r"\b(?:engineering degree|degree in engineering)\b|\uacf5\ud559\s*\ud559\uc704",
+        required,
+        re.IGNORECASE,
+    ):
+        after = required[match.end() : match.end() + 35]
+        if re.match(r"\s+(?:is\s+)?(?:preferred|a plus|nice to have)\b", after, re.IGNORECASE):
+            continue
+        if re.match(r"\s+\uc6b0\ub300", after):
+            continue
+        return match.group()
+    return None
 
 
 def classify(title: str, body: str = "") -> Category:

@@ -59,6 +59,7 @@ async def test_delivery_reconciles_after_recording_gap(tmp_path):
     channel = Channel()
     assert await deliver_pending(store, {"BACKEND": channel}, allow_fixture=True) == (1, 0)
     assert len(channel.messages) == 1
+    channel.messages[0].author = SimpleNamespace(id=1)
     assert await deliver_pending(store, {"BACKEND": channel}, allow_fixture=True) == (0, 0)
     async with store.connect() as db:
         await db.execute(

@@ -135,7 +135,10 @@ async def test_lever_required_list_excludes_mandatory_engineering_degree():
                     "id": "abc",
                     "text": "Forward Deployed Software Engineer, New Grad",
                     "hostedUrl": "https://jobs.lever.co/example/abc",
-                    "description": "<p>Build software for customers.</p>",
+                    "description": (
+                        "<p>Build software for customers. "
+                        "Preferred Qualifications: Bachelor's degree preferred.</p>"
+                    ),
                     "lists": [
                         {"text": "What We Value", "content": "<li>Fast learner</li>"},
                         {
