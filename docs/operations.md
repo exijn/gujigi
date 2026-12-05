@@ -7,6 +7,7 @@
 ```sh
 docker compose config --quiet
 docker compose build gujigi
+docker compose run --rm --no-deps gujigi gujigi preflight
 docker compose up -d gujigi
 docker compose ps
 docker compose logs --tail=100 gujigi

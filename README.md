@@ -31,6 +31,7 @@ uv run gujigi collect --database data/local.db --board GitLab=gitlab
 ```sh
 docker compose config
 docker compose build
+docker compose run --rm --no-deps gujigi gujigi preflight
 docker compose up -d
 docker compose ps
 docker compose logs -f gujigi

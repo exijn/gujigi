@@ -30,13 +30,19 @@ class FixtureCollector:
 
 async def run(argv=None):
     parser = argparse.ArgumentParser(description="Gujigi recruitment collection")
-    parser.add_argument("command", choices=["collect", "bot", "backup"])
+    parser.add_argument("command", choices=["collect", "bot", "backup", "preflight"])
     parser.add_argument("--database", default=os.getenv("DATABASE_PATH", "data/gujigi.db"))
     parser.add_argument("--target")
     parser.add_argument("--fixture")
     parser.add_argument("--board", action="append", default=[])
     parser.add_argument("--lever", action="append", default=[])
     args = parser.parse_args(argv)
+    if args.command == "preflight":
+        from .preflight import check_discord
+
+        result = await check_discord(Settings())
+        print(json.dumps(result))
+        return result
     if args.command == "bot":
         from .bot import make_bot
 
