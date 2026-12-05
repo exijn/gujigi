@@ -372,6 +372,25 @@ class Store:
             )
             return rows[0] if rows else None
 
+    async def sent_daily_summaries(self, limit: int = 10):
+        async with self.connect() as db:
+            return await db.execute_fetchall(
+                "SELECT local_date,content,message_id FROM daily_summaries "
+                "WHERE state='SENT' AND message_id IS NOT NULL "
+                "ORDER BY local_date DESC LIMIT ?",
+                (limit,),
+            )
+
+    async def automatic_run_details(self, local_date: str) -> str | None:
+        async with self.connect() as db:
+            rows = await db.execute_fetchall(
+                "SELECT r.details FROM collection_runs r JOIN settings s "
+                "ON s.value=CAST(r.id AS TEXT) WHERE s.key=? "
+                "AND r.status IN ('SUCCESS','PARTIAL_SUCCESS')",
+                (f"run:automatic:{local_date}",),
+            )
+            return rows[0][0] if rows else None
+
     async def mark_summary_sending(self, local_date: str) -> bool:
         async with self.connect() as db:
             cursor = await db.execute(

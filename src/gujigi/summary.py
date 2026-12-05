@@ -1,4 +1,5 @@
 import json
+import re
 from dataclasses import asdict
 from datetime import date, datetime
 
@@ -170,3 +171,30 @@ def daily_text(
         f"\ub2e4\uc74c \uc218\uc9d1: {next_run}" if next_run else "",
     ]
     return "\n".join(line for line in lines if line)[:1800]
+
+
+def reconstruct_legacy_summary(
+    content: str, details: str, local_date: str, owner_id: int
+) -> discord.Embed | None:
+    """Upgrade only a legacy summary that exactly matches its saved run details."""
+    try:
+        if not content.startswith(f"<@{owner_id}>\n") or len(content) >= 1800:
+            return None
+        summary = Summary(**json.loads(details))
+        existing_match = re.search(r"(?m)^\uae30\uc874 (\d+) \|", content)
+        reminders_match = re.search(r"(?m)^\ub9c8\uac10 \uc54c\ub9bc: (.*)$", content)
+        next_match = re.search(r"(?m)^\ub2e4\uc74c \uc218\uc9d1: (.*)$", content)
+        if not (existing_match and reminders_match and next_match):
+            return None
+        reminder_text = reminders_match.group(1)
+        reminders = [] if reminder_text == "0" else reminder_text.split(", ")
+        existing = int(existing_match.group(1))
+        upcoming = next_match.group(1)
+        expected = f"<@{owner_id}>\n" + daily_text(
+            summary, local_date, reminders, existing=existing, next_run=upcoming
+        )
+        if expected != content:
+            return None
+        return summary_embed(summary, local_date, reminders, existing=existing, next_run=upcoming)
+    except (ValueError, TypeError, KeyError, OverflowError):
+        return None

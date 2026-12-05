@@ -11,7 +11,78 @@ from gujigi.database import Store
 from gujigi.discord_ui import CLOSED_COLOR, posting_embed, posting_view
 from gujigi.display import CATEGORY_LABELS, STATE_LABELS, field_label, korean_time, source_label
 from gujigi.models import Category, FieldStatus, Job, RecruitmentStatus
-from gujigi.summary import summary_embed, summary_embed_from_payload, summary_payload
+from gujigi.summary import (
+    daily_text,
+    reconstruct_legacy_summary,
+    summary_embed,
+    summary_embed_from_payload,
+    summary_payload,
+)
+
+
+def test_legacy_summary_requires_exact_saved_run_data():
+    summary = Summary(discovered=2, eligible=1, notified=1, collector_status={"lever": "SUCCESS"})
+    details = json.dumps(summary.__dict__)
+    content = "<@42>\n" + daily_text(
+        summary, "2026-12-05", [], existing=3, next_run="2026-12-06 07:00 KST"
+    )
+    embed = reconstruct_legacy_summary(content, details, "2026-12-05", 42)
+    assert embed is not None
+    assert embed.footer.text == "Gujigi summary:2026-12-05"
+    assert (
+        reconstruct_legacy_summary(content.replace("2 |", "9 |"), details, "2026-12-05", 42) is None
+    )
+    assert reconstruct_legacy_summary(content, details, "2026-12-05", 99) is None
+    assert reconstruct_legacy_summary(content, "{}", "2026-12-05", 42) is None
+
+
+@pytest.mark.asyncio
+async def test_legacy_summary_refresh_edits_same_message_without_mention(tmp_path):
+    store = Store(tmp_path / "legacy-refresh.db")
+    await store.initialize()
+    summary = Summary(discovered=1, eligible=1, notified=1, collector_status={"lever": "SUCCESS"})
+    local_date = "2026-12-05"
+    content = "<@42>\n" + daily_text(
+        summary, local_date, [], existing=0, next_run="2026-12-06 07:00 KST"
+    )
+    run_id = await store.start_run("automatic", local_date)
+    await store.finish_run(run_id, "SUCCESS", json.dumps(summary.__dict__))
+    await store.prepare_daily_summary(local_date, content)
+    assert await store.mark_summary_sending(local_date)
+    await store.mark_summary_sent(local_date, 501)
+    edits = []
+
+    class Channel:
+        message = SimpleNamespace(
+            author=SimpleNamespace(id=1),
+            content=f"{content}\nGujigi summary:{local_date}",
+            embeds=[],
+        )
+
+        async def fetch_message(self, message_id):
+            assert message_id == 501
+
+            async def edit(**kwargs):
+                edits.append(kwargs)
+                self.message.content = kwargs["content"]
+                self.message.embeds = [kwargs["embed"]]
+
+            self.message.edit = edit
+            return self.message
+
+    bot = GujigiBot(store, {}, 42, 5)
+    bot._connection.user = SimpleNamespace(id=1)
+    bot.channels_by_name["\uc218\uc9d1-\uc694\uc57d"] = Channel()
+    try:
+        assert await bot.refresh_legacy_summaries()
+        assert len(edits) == 1
+        assert edits[0]["embed"].footer.text == f"Gujigi summary:{local_date}"
+        assert edits[0]["allowed_mentions"].users is False
+        assert (await store.daily_summary(local_date))[2] == "501"
+        assert await bot.refresh_legacy_summaries()
+        assert len(edits) == 1
+    finally:
+        await bot.close()
 
 
 def test_compact_posting_layout_and_korean_labels():

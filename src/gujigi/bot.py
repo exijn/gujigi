@@ -21,7 +21,7 @@ from .display import CATEGORY_LABELS, SOURCE_LABELS, STATE_LABELS
 from .models import Category
 from .schedule import KST as SCHEDULE_KST
 from .schedule import due_today, next_run
-from .summary import summary_embed_from_payload, summary_payload
+from .summary import reconstruct_legacy_summary, summary_embed_from_payload, summary_payload
 from .worker_spool import submit
 
 KST = ZoneInfo("Asia/Seoul")
@@ -328,6 +328,14 @@ class GujigiBot(commands.Bot):
                 await self.store.set_setting("presentation_version", "2")
         except Exception as exc:  # noqa: BLE001 - optional refresh cannot stop the scheduler
             logger.warning("presentation refresh failed: %s", type(exc).__name__)
+        try:
+            if (
+                await self.store.setting("summary_presentation_version", "1") != "2"
+                and await self.refresh_legacy_summaries()
+            ):
+                await self.store.set_setting("summary_presentation_version", "2")
+        except Exception as exc:  # noqa: BLE001 - optional refresh cannot stop the scheduler
+            logger.warning("legacy summary refresh failed: %s", type(exc).__name__)
         if not self.daily.is_running():
             self.daily.start()
         local = datetime.now(SCHEDULE_KST)
@@ -760,6 +768,43 @@ class GujigiBot(commands.Bot):
             await self.store.mark_summary_uncertain(local_date)
             return False
         await self.store.mark_summary_sent(local_date, message.id)
+        return True
+
+    async def refresh_legacy_summaries(self) -> bool:
+        """Edit at most ten verified legacy messages in place; never notify again."""
+        channel = self.channels_by_name["\uc218\uc9d1-\uc694\uc57d"]
+        for local_date, content, message_id in await self.store.sent_daily_summaries(10):
+            if summary_embed_from_payload(content) is not None:
+                continue
+            details = await self.store.automatic_run_details(local_date)
+            if details is None:
+                continue
+            embed = reconstruct_legacy_summary(content, details, local_date, self.owner_id)
+            if embed is None:
+                logger.info("legacy summary %s cannot be safely reconstructed", local_date)
+                continue
+            marker = f"Gujigi summary:{local_date}"
+            try:
+                message = await channel.fetch_message(int(message_id))
+                if message.author.id != self.user.id or not (
+                    marker in message.content
+                    or any(item.footer.text == marker for item in message.embeds)
+                ):
+                    logger.warning("legacy summary %s did not match its saved message", local_date)
+                    continue
+                if any(item.footer.text == marker for item in message.embeds):
+                    continue
+                await message.edit(
+                    content=f"<@{self.owner_id}>\n{marker}",
+                    embed=embed,
+                    allowed_mentions=discord.AllowedMentions.none(),
+                )
+                logger.info("refreshed legacy summary %s", local_date)
+            except discord.NotFound:
+                logger.warning("legacy summary %s message is missing", local_date)
+            except (discord.HTTPException, OSError, TimeoutError):
+                logger.warning("legacy summary %s edit failed", local_date)
+                return False
         return True
 
     @daily.before_loop
