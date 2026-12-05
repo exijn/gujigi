@@ -30,15 +30,17 @@ class VerifiedCandidateCollector:
         self.candidates = candidates
         self.approved_collectors = approved_collectors
         self.errors: list[str] = []
+        self.partial_jobs: list[Job] = []
 
     async def collect(self) -> list[Job]:
+        self.errors = []
         requested = set()
         for candidate in self.candidates:
             try:
                 requested.add(canonical_url(str(candidate.url)))
             except ValueError:
                 self.errors.append("invalid candidate URL")
-        verified = []
+        verified = self.partial_jobs = []
         found = set()
         for collector in self.approved_collectors:
             try:

@@ -41,16 +41,18 @@ async def collect_once(store: Store, collectors) -> Summary:
         summary.collector_status["ordinary"] = "UNCONFIGURED"
     for collector in collectors:
         name = getattr(collector, "name", type(collector).__name__)
+        failed = False
         try:
             candidates = await asyncio.wait_for(collector.collect(), timeout=120)
         except Exception as exc:  # noqa: BLE001 - third-party collectors fail independently
             logger.warning("collector %s failed: %s", name, type(exc).__name__)
-            summary.failures += 1
-            summary.collector_status[name] = "FAILED"
-            continue
-        errors = len(getattr(collector, "errors", []))
+            failed = True
+            candidates = list(getattr(collector, "partial_jobs", []))
+        errors = len(getattr(collector, "errors", [])) + int(failed)
         summary.failures += errors
-        summary.collector_status[name] = "PARTIAL_SUCCESS" if errors else "SUCCESS"
+        summary.collector_status[name] = (
+            "FAILED" if failed and not candidates else "PARTIAL_SUCCESS" if errors else "SUCCESS"
+        )
         for job in candidates:
             summary.discovered += 1
             if not isinstance(job, Job):

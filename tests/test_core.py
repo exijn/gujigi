@@ -516,6 +516,45 @@ async def test_collector_failure_isolated_and_empty_is_unconfigured(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_partial_candidates_survive_collector_timeout(tmp_path):
+    posting = Job(
+        company="Example",
+        title="Backend Engineer",
+        url="https://example.com/jobs/partial",
+        source="fixture",
+        status="OPEN",
+        location="Seoul",
+        career_status="UNSPECIFIED",
+        education_status="UNSPECIFIED",
+        employment_status="PRESENT",
+        employment_type="Full-time",
+        original_verified=True,
+        verified_at=datetime.now(UTC),
+    )
+
+    class TimedOut:
+        name = "timed-out"
+        errors = ()
+
+        def __init__(self):
+            self.partial_jobs = []
+
+        async def collect(self):
+            self.partial_jobs.append(posting)
+            raise TimeoutError("board deadline exceeded")
+
+    store = Store(tmp_path / "partial.db")
+    await store.initialize()
+    first = await collect_once(store, [TimedOut()])
+    assert (first.discovered, first.created, first.failures) == (1, 1, 1)
+    assert first.collector_status == {"timed-out": "PARTIAL_SUCCESS"}
+    assert await store.counts() == (1, 1)
+    second = await collect_once(store, [TimedOut()])
+    assert (second.created, second.duplicate) == (0, 1)
+    assert await store.counts() == (1, 1)
+
+
+@pytest.mark.asyncio
 async def test_owner_keyword_extends_category_without_overriding_specific_role(tmp_path):
     class Collector:
         name = "fixture"

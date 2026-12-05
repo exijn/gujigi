@@ -1,3 +1,4 @@
+import asyncio
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -58,6 +59,72 @@ async def test_ai_candidate_requires_approved_original_board():
     collector = VerifiedCandidateCollector(candidates, [Board()])
     assert await collector.collect() == [approved]
     assert len(collector.errors) == 1
+
+
+@pytest.mark.asyncio
+async def test_ai_verified_candidates_survive_later_board_timeout():
+    approved = Job(
+        company="Example",
+        title="Backend Engineer",
+        url="https://job-boards.greenhouse.io/example/jobs/2",
+        source="greenhouse:example",
+        original_verified=True,
+        verified_at=datetime.now(UTC),
+    )
+
+    class Ready:
+        name = "greenhouse"
+        errors = ()
+
+        async def collect(self):
+            return [approved]
+
+    class Stalled:
+        name = "lever"
+        errors = ()
+
+        async def collect(self):
+            await asyncio.sleep(10)
+
+    collector = VerifiedCandidateCollector(
+        [Candidate(company="Example", title="Backend Engineer", url=approved.url)],
+        [Ready(), Stalled()],
+    )
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(collector.collect(), 0.01)
+    assert collector.partial_jobs == [approved]
+
+
+@pytest.mark.asyncio
+async def test_ai_collector_clears_previous_run_errors():
+    posting = Job(
+        company="Example",
+        title="Backend Engineer",
+        url="https://job-boards.greenhouse.io/example/jobs/3",
+        source="greenhouse:example",
+        original_verified=True,
+        verified_at=datetime.now(UTC),
+    )
+
+    class Flaky:
+        name = "greenhouse"
+        errors = ()
+        attempts = 0
+
+        async def collect(self):
+            self.attempts += 1
+            if self.attempts == 1:
+                raise TimeoutError
+            return [posting]
+
+    collector = VerifiedCandidateCollector(
+        [Candidate(company="Example", title="Backend Engineer", url=posting.url)],
+        [Flaky()],
+    )
+    assert await collector.collect() == []
+    assert collector.errors
+    assert await collector.collect() == [posting]
+    assert collector.errors == []
 
 
 @pytest.mark.asyncio

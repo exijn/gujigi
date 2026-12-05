@@ -201,9 +201,11 @@ class GreenhouseCollector:
         self.boards = boards
         self.transport = transport
         self.errors = []
+        self.partial_jobs: list[Job] = []
 
     async def collect(self) -> list[Job]:
-        jobs = []
+        self.errors = []
+        jobs = self.partial_jobs = []
         async with httpx.AsyncClient(
             timeout=12,
             follow_redirects=False,
@@ -245,9 +247,11 @@ class LeverCollector:
         self.sites = sites
         self.transport = transport
         self.errors = []
+        self.partial_jobs: list[Job] = []
 
     async def collect(self) -> list[Job]:
-        jobs = []
+        self.errors = []
+        jobs = self.partial_jobs = []
         async with httpx.AsyncClient(
             timeout=12,
             follow_redirects=False,
@@ -463,9 +467,11 @@ class AshbyCollector:
         self.boards = boards
         self.transport = transport
         self.errors: list[str] = []
+        self.partial_jobs: list[Job] = []
 
     async def collect(self) -> list[Job]:
-        jobs = []
+        self.errors = []
+        jobs = self.partial_jobs = []
         async with httpx.AsyncClient(
             timeout=12,
             follow_redirects=False,
