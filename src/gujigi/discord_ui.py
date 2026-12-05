@@ -1,5 +1,15 @@
+"""Compact Discord presentation for verified recruitment postings."""
+
 import discord
 
+from .display import (
+    CATEGORY_LABELS,
+    STATUS_LABELS,
+    field_label,
+    korean_date,
+    korean_time,
+    source_label,
+)
 from .models import Category, Job, RecruitmentStatus
 
 COLORS = {
@@ -9,59 +19,82 @@ COLORS = {
     Category.PM: 0x8E24AA,
     Category.OTHER: 0x607D8B,
 }
+CLOSED_COLOR = 0x757575
+SUCCESS_COLOR = 0x43B581
+WARNING_COLOR = 0xFAA61A
+ERROR_COLOR = 0xED4245
+INFO_COLOR = 0x5865F2
 
 
 def safe(value: str | None, limit: int = 1024) -> str:
     if not value:
-        return "\ubbf8\uba85\uc2dc"
+        return "미명시"
     escaped = discord.utils.escape_mentions(discord.utils.escape_markdown(str(value)))
-    return escaped[: limit - 1] + "\u2026" if len(escaped) > limit else escaped
+    if len(escaped) <= limit:
+        return escaped
+    excerpt = escaped[: limit - 1]
+    boundary = max(excerpt.rfind(". "), excerpt.rfind("\n"), excerpt.rfind(" "))
+    if boundary >= limit // 2:
+        excerpt = excerpt[: boundary + (2 if excerpt[boundary : boundary + 2] == ". " else 0)]
+    return excerpt.rstrip() + "…"
 
 
 def posting_embed(job: Job, job_id: int) -> discord.Embed:
+    category = CATEGORY_LABELS[job.category or Category.OTHER]
+    status = STATUS_LABELS[job.status]
     embed = discord.Embed(
-        title=safe(f"{job.company} \u2014 {job.title}", 256),
+        title=safe(job.title, 256),
         url=str(job.url),
-        color=COLORS[job.category or Category.OTHER],
+        description=f"**{safe(job.company, 180)}**",
+        color=CLOSED_COLOR
+        if job.status == RecruitmentStatus.CLOSED
+        else COLORS[job.category or Category.OTHER],
     )
-    fields = [
-        ("\uacbd\ub825", job.career_text),
-        ("\ud559\ub825", job.education_text),
-        ("\uadfc\ubb34 \uc9c0\uc5ed", job.location),
-        ("\uace0\uc6a9 \ud615\ud0dc", job.employment_type),
-        ("\uc5c5\ubb34 \uc720\ud615", job.business_type),
-        ("\uc5f0\ubd09", job.salary),
-        ("\ub4f1\ub85d\uc77c", job.posted_date.isoformat() if job.posted_date else None),
-        ("\ub9c8\uac10\uc77c", job.deadline.isoformat() if job.deadline else None),
-        ("\uae30\uc220 \uc2a4\ud0dd", ", ".join(job.technologies) or None),
-        ("\uc8fc\uc694 \uc5c5\ubb34", job.responsibilities),
-        (
-            "\ubaa8\uc9d1 \uc0c1\ud0dc",
-            {
-                RecruitmentStatus.OPEN: "\ubaa8\uc9d1 \uc911",
-                RecruitmentStatus.CLOSED: "\ub9c8\uac10",
-                RecruitmentStatus.UNKNOWN: "\ubbf8\ud655\uc778",
-            }[job.status],
-        ),
-        ("\ucd9c\ucc98", job.source),
-        (
-            "\uc6d0\ubb38 \ud655\uc778 \uc2dc\uac01",
-            job.verified_at.isoformat() if job.verified_at else None,
-        ),
+    embed.set_author(name=f"{category} · {status}")
+    essentials = [
+        ("근무 지역", job.location or "미확인"),
+        ("고용 형태", field_label(job.employment_type, job.employment_status)),
+        ("경력", field_label(job.career_text, job.career_status)),
+        ("학력", field_label(job.education_text, job.education_status)),
+        ("마감일", korean_date(job.deadline) if job.deadline else "미명시"),
+        ("연봉", job.salary or "미명시"),
     ]
-    for label, value in fields:
-        embed.add_field(name=label, value=safe(value, 350), inline=False)
+    for label, value in essentials:
+        embed.add_field(name=label, value=safe(value, 220), inline=True)
+    if job.technologies:
+        embed.add_field(
+            name="기술 스택", value=safe(", ".join(job.technologies), 350), inline=False
+        )
+    if job.responsibilities:
+        label = "주요 업무" if job.responsibilities_are_role_specific else "원문 발췌"
+        embed.add_field(name=label, value=safe(job.responsibilities, 450), inline=False)
+    extras = []
+    if job.business_type and job.business_type != "UNKNOWN":
+        extras.append(f"업무 유형: {safe(job.business_type, 100)}")
+    if job.posted_date:
+        extras.append(f"등록일: {korean_date(job.posted_date)}")
+    if extras:
+        embed.add_field(name="추가 정보", value=" · ".join(extras), inline=False)
+    verified = korean_time(job.verified_at) if job.verified_at else "확인 불가"
+    embed.add_field(
+        name="출처 · 원문 확인", value=f"{source_label(job.source)} · {verified}", inline=False
+    )
     embed.set_footer(text=f"Gujigi job:{job_id}")
     return embed
 
 
+def notice_embed(title: str, description: str, *, severity: str = "INFO") -> discord.Embed:
+    color = {"SUCCESS": SUCCESS_COLOR, "WARNING": WARNING_COLOR, "ERROR": ERROR_COLOR}.get(
+        severity, INFO_COLOR
+    )
+    return discord.Embed(title=title, description=safe(description, 3000), color=color)
+
+
 def posting_view(job: Job, job_id: int, favorite: bool, callback=None) -> discord.ui.View:
     view = discord.ui.View(timeout=None)
-    view.add_item(discord.ui.Button(label="\uacf5\uace0 \ubcf4\uae30", url=str(job.url)))
+    view.add_item(discord.ui.Button(label="공고 보기", url=str(job.url)))
     button = discord.ui.Button(
-        label="\u2605 \uc990\uaca8\ucc3e\uae30 \ud574\uc81c"
-        if favorite
-        else "\u2606 \uc990\uaca8\ucc3e\uae30",
+        label="★ 즐겨찾기 해제" if favorite else "☆ 즐겨찾기",
         custom_id=f"gujigi:favorite:{job_id}",
         style=discord.ButtonStyle.secondary,
     )

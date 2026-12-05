@@ -1,0 +1,307 @@
+import json
+from datetime import UTC, date, datetime
+from types import SimpleNamespace
+
+import pytest
+
+from gujigi.bot import GujigiBot
+from gujigi.collection import Summary
+from gujigi.collectors import role_responsibilities
+from gujigi.database import Store
+from gujigi.discord_ui import CLOSED_COLOR, posting_embed, posting_view
+from gujigi.display import CATEGORY_LABELS, STATE_LABELS, field_label, korean_time, source_label
+from gujigi.models import Category, FieldStatus, Job, RecruitmentStatus
+from gujigi.summary import summary_embed, summary_embed_from_payload, summary_payload
+
+
+def test_compact_posting_layout_and_korean_labels():
+    job = Job(
+        company="예시 회사",
+        title="주니어 백엔드 엔지니어",
+        url="https://example.com/jobs/1",
+        source="lever:example",
+        category=Category.BACKEND,
+        status=RecruitmentStatus.UNKNOWN,
+        location="서울",
+        employment_type="정규직",
+        employment_status=FieldStatus.PRESENT,
+        career_status=FieldStatus.UNSPECIFIED,
+        education_status=FieldStatus.UNSPECIFIED,
+        deadline=date(2026, 12, 31),
+        responsibilities="• API 설계\n• 서비스 운영",
+        responsibilities_are_role_specific=True,
+        verified_at=datetime(2026, 12, 5, 9, 16, tzinfo=UTC),
+    )
+    embed = posting_embed(job, 7)
+    assert embed.title == "주니어 백엔드 엔지니어"
+    assert embed.author.name == "백엔드 · 모집 상태 미확인"
+    assert embed.description == "**예시 회사**"
+    assert [field.inline for field in embed.fields[:6]] == [True] * 6
+    assert [field.value for field in embed.fields[:6]][2:4] == ["미명시", "미명시"]
+    assert embed.fields[4].value == "2026.12.31"
+    assert any(field.name == "주요 업무" for field in embed.fields)
+    assert "Lever · 2026.12.05 18:16 KST" in embed.fields[-1].value
+    assert embed.footer.text == "Gujigi job:7"
+    assert [item.custom_id for item in posting_view(job, 7, False).children if item.custom_id] == [
+        "gujigi:favorite:7"
+    ]
+    job.status = RecruitmentStatus.CLOSED
+    closed = posting_embed(job, 7)
+    assert closed.color.value == CLOSED_COLOR
+    assert "마감" in closed.author.name
+    assert closed.footer.text == embed.footer.text
+
+
+def test_missing_vs_unparsed_and_long_untrusted_content():
+    assert field_label(None, FieldStatus.UNSPECIFIED) == "미명시"
+    assert field_label(None, FieldStatus.UNPARSED) == "확인 불가"
+    assert field_label(None, FieldStatus.CONFLICT).startswith("미확인")
+    assert CATEGORY_LABELS[Category.JUNIOR] == "주니어 개발"
+    assert STATE_LABELS["PARTIAL_SUCCESS"] == "일부 실패"
+    assert source_label("lever:palantir") == "Lever"
+    assert korean_time(datetime(2026, 12, 5, 9, 16, tzinfo=UTC)) == "2026.12.05 18:16 KST"
+    job = Job(
+        company="@everyone",
+        title="*" * 300,
+        url="https://example.com/jobs/long",
+        source="fixture",
+        career_status=FieldStatus.UNPARSED,
+        education_status=FieldStatus.CONFLICT,
+        responsibilities="@here " * 2000,
+        technologies=["Spring"] * 500,
+    )
+    embed = posting_embed(job, 8)
+    assert len(embed) <= 6000
+    assert len(embed.title) <= 256
+    assert all(len(field.value) <= 1024 for field in embed.fields)
+    assert "@everyone" not in str(embed.to_dict())
+    assert "@here" not in str(embed.to_dict())
+    assert any(field.name == "원문 발췌" for field in embed.fields)
+
+
+def test_labeled_role_section_avoids_company_introduction():
+    description = (
+        "A World-Changing Company\nCompany introduction.\n\nCore Responsibilities\n"
+        "• Design APIs\n• Operate services\n"
+    )
+    result = role_responsibilities(description, [])
+    assert result == "• Design APIs\n• Operate services"
+    assert role_responsibilities("Company introduction only", []) is None
+    assert role_responsibilities("Intro", [("What We Require", "Degree required")]) is None
+
+
+def test_summary_embed_states_and_versioned_payload():
+    summary = Summary(
+        discovered=9,
+        verified=9,
+        eligible=1,
+        created=1,
+        notified=1,
+        rejected=8,
+        categories={"JUNIOR": 1},
+        collector_status={
+            "greenhouse": "SUCCESS",
+            "lever": "SUCCESS",
+            "codex_baseline": "DISABLED",
+            "codex_expanded": "DISABLED",
+        },
+        duration_seconds=5.2,
+    )
+    payload = summary_payload(
+        summary, "2026-12-05", [], existing=0, next_run="2026-12-06 07:00 KST"
+    )
+    embed = summary_embed_from_payload(payload)
+    assert embed.title == "일일 채용공고 수집 결과"
+    assert "토요일" in embed.description
+    assert "새로운 채용공고 1건" in embed.description
+    assert "주니어 개발: 1건" in str(embed.to_dict())
+    assert "Codex 기본 검색: 비활성화" in str(embed.to_dict())
+    assert "JUNIOR" not in str(embed.to_dict())
+    assert "codex_baseline" not in str(embed.to_dict())
+    assert embed.footer.text == "Gujigi summary:2026-12-05"
+    assert len(embed) <= 6000
+    assert summary_embed_from_payload("<@42> legacy summary") is None
+    assert (
+        summary_embed_from_payload(json.dumps(json.loads(payload), separators=(",", ":"))).title
+        == embed.title
+    )
+    with pytest.raises(ValueError, match="unsupported"):
+        summary_embed_from_payload('{"kind":"gujigi.daily-summary.v9"}')
+    assert (
+        "새로 발송할 채용공고는 없어요"
+        in summary_embed(
+            Summary(collector_status={"lever": "SUCCESS"}), "2026-12-05", []
+        ).description
+    )
+    failed = summary_embed(
+        Summary(failures=1, collector_status={"lever": "FAILED"}), "2026-12-05", []
+    )
+    assert "완료하지 못했어요" in failed.description
+    assert failed.color.value != embed.color.value
+    pending = summary_embed(Summary(pending=1), "2026-12-05", [])
+    assert "전송 대기" in pending.description
+
+
+@pytest.mark.asyncio
+async def test_new_summary_delivery_and_footer_only_reconciliation(tmp_path):
+    class Channel:
+        def __init__(self):
+            self.messages = []
+
+        async def send(self, content, *, embed, allowed_mentions):
+            message = SimpleNamespace(
+                id=501, content=content, embeds=[embed], author=SimpleNamespace(id=1)
+            )
+            self.messages.append(message)
+            assert not allowed_mentions.everyone
+            assert len(allowed_mentions.users) == 1
+            return message
+
+        async def history(self, *, limit):
+            for message in self.messages[:limit]:
+                yield message
+
+    store = Store(tmp_path / "summary-v2.db")
+    await store.initialize()
+    bot = GujigiBot(store, {}, 42, 5)
+    bot._connection.user = SimpleNamespace(id=1)
+    channel = Channel()
+    bot.channels_by_name["수집-요약"] = channel
+    try:
+        payload = summary_payload(Summary(notified=1), "2026-12-05", [])
+        await store.prepare_daily_summary("2026-12-05", payload)
+        assert await bot.send_daily_summary("2026-12-05")
+        assert len(channel.messages) == 1
+        assert channel.messages[0].embeds[0].footer.text == "Gujigi summary:2026-12-05"
+        assert await bot.send_daily_summary("2026-12-05")
+        assert len(channel.messages) == 1
+        channel.messages[0].content = ""
+        async with store.connect() as db:
+            await db.execute(
+                "UPDATE daily_summaries SET state='UNCERTAIN',message_id=NULL "
+                "WHERE local_date='2026-12-05'"
+            )
+            await db.commit()
+        assert await bot.send_daily_summary("2026-12-05")
+        assert len(channel.messages) == 1
+        assert (await store.daily_summary("2026-12-05"))[0] == "SENT"
+    finally:
+        await bot.close()
+
+
+@pytest.mark.asyncio
+async def test_historical_refresh_edits_only_bot_owned_matching_message(tmp_path):
+    store = Store(tmp_path / "refresh.db")
+    await store.initialize()
+    job = Job(
+        company="Example",
+        title="Backend Engineer",
+        url="https://example.com/jobs/1",
+        source="greenhouse:example",
+        category=Category.BACKEND,
+        original_verified=True,
+        verified_at=datetime.now(UTC),
+    )
+    job_id, _ = await store.save(job)
+    assert await store.mark_sending(job_id, "BACKEND")
+    await store.mark_sent(job_id, "BACKEND", 123)
+    edits = []
+
+    class Channel:
+        author_id = 1
+
+        async def fetch_message(self, message_id):
+            assert message_id == 123
+
+            async def edit(**kwargs):
+                edits.append(kwargs)
+
+            return SimpleNamespace(
+                author=SimpleNamespace(id=self.author_id),
+                embeds=[SimpleNamespace(footer=SimpleNamespace(text=f"Gujigi job:{job_id}"))],
+                edit=edit,
+            )
+
+    bot = GujigiBot(store, {}, 42, 5)
+    bot._connection.user = SimpleNamespace(id=1)
+    channel = Channel()
+    bot.channels_by_name["백엔드"] = channel
+    try:
+        assert await bot.refresh_existing_presentation()
+        assert len(edits) == 1
+        assert edits[0]["embed"].footer.text == f"Gujigi job:{job_id}"
+        assert not edits[0]["allowed_mentions"].everyone
+        assert any(
+            item.custom_id == f"gujigi:favorite:{job_id}"
+            for item in edits[0]["view"].children
+            if item.custom_id
+        )
+        channel.author_id = 999
+        assert await bot.refresh_existing_presentation()
+        assert len(edits) == 1
+    finally:
+        await bot.close()
+
+
+@pytest.mark.asyncio
+async def test_historical_refresh_enriches_verified_role_section_without_resending(
+    tmp_path, monkeypatch
+):
+    store = Store(tmp_path / "lever-refresh.db")
+    await store.initialize()
+    job = Job(
+        company="Example",
+        title="Backend Engineer",
+        url="https://jobs.lever.co/example/123",
+        source="lever:example",
+        external_id="123",
+        category=Category.BACKEND,
+        responsibilities="Company introduction",
+        original_verified=True,
+        verified_at=datetime.now(UTC),
+    )
+    job_id, _ = await store.save(job)
+    assert await store.mark_sending(job_id, "BACKEND")
+    await store.mark_sent(job_id, "BACKEND", 321)
+    candidate = job.model_copy(
+        update={
+            "responsibilities": "• Design APIs",
+            "responsibilities_are_role_specific": True,
+        }
+    )
+
+    class Collector:
+        def __init__(self, sites):
+            assert sites == {"Example": "example"}
+
+        async def collect(self):
+            return [candidate]
+
+    monkeypatch.setattr("gujigi.bot.LeverCollector", Collector)
+    edits = []
+
+    class Channel:
+        async def fetch_message(self, message_id):
+            assert message_id == 321
+
+            async def edit(**kwargs):
+                edits.append(kwargs)
+
+            return SimpleNamespace(
+                author=SimpleNamespace(id=1),
+                embeds=[SimpleNamespace(footer=SimpleNamespace(text=f"Gujigi job:{job_id}"))],
+                edit=edit,
+            )
+
+    bot = GujigiBot(store, {}, 42, 5, lever_sites={"Example": "example"})
+    bot._connection.user = SimpleNamespace(id=1)
+    bot.channels_by_name["백엔드"] = Channel()
+    try:
+        assert await bot.refresh_existing_presentation()
+        assert edits[0]["embed"].fields[6].name == "주요 업무"
+        assert "Design APIs" in edits[0]["embed"].fields[6].value
+        assert (await store.job(job_id)).responsibilities_are_role_specific
+        assert await store.message_id(job_id, "BACKEND") == "321"
+        assert await store.counts() == (1, 0)
+    finally:
+        await bot.close()

@@ -175,12 +175,13 @@ async def test_daily_summary_reconciles_uncertain_send(tmp_path):
         def __init__(self):
             self.messages = []
 
-        async def send(self, content, *, allowed_mentions):
+        async def send(self, content, *, embed=None, allowed_mentions):
             message = SimpleNamespace(
                 id=501,
                 content=content,
                 author=SimpleNamespace(id=1),
                 allowed_mentions=allowed_mentions,
+                embeds=[embed] if embed else [],
             )
             self.messages.append(message)
             return message

@@ -16,10 +16,12 @@ from .collectors import GreenhouseCollector, LeverCollector
 from .config import Settings, board_map
 from .database import Store
 from .delivery import deliver_pending
-from .discord_ui import posting_embed, posting_view, safe
+from .discord_ui import notice_embed, posting_embed, posting_view, safe
+from .display import CATEGORY_LABELS, SOURCE_LABELS, STATE_LABELS
+from .models import Category
 from .schedule import KST as SCHEDULE_KST
 from .schedule import due_today, next_run
-from .summary import daily_text
+from .summary import summary_embed_from_payload, summary_payload
 from .worker_spool import submit
 
 KST = ZoneInfo("Asia/Seoul")
@@ -81,20 +83,27 @@ class GujigiBot(commands.Bot):
         if not await self.management_allowed(interaction):
             return
         stats = await self.store.statistics()
-        await interaction.response.send_message(
-            f"\uc800\uc7a5 \uacf5\uace0 {stats['jobs']}\uac74 · "
-            f"\uc804\uc1a1 \uc644\ub8cc {stats['sent']}\uac74 · "
-            f"\uc804\uc1a1 \ub300\uae30 {stats['pending']}\uac74 · "
-            f"\uc990\uaca8\ucc3e\uae30 {stats['favorites']}\uac74 · "
-            f"\uc2e4\ud589 \uae30\ub85d {stats['runs']}\uac74",
-            ephemeral=True,
-        )
+        embed = notice_embed("누적 통계", "구직이의 현재 저장·발송 현황입니다.")
+        for label, key in (
+            ("저장 공고", "jobs"),
+            ("전송 완료", "sent"),
+            ("전송 대기", "pending"),
+            ("즐겨찾기", "favorites"),
+            ("실행 기록", "runs"),
+        ):
+            embed.add_field(name=label, value=f"{stats[key]}건", inline=True)
+        await interaction.response.send_message(embed=embed, ephemeral=True)
 
     async def help_app_command(self, interaction: discord.Interaction):
         if not await self.management_allowed(interaction):
             return
         await interaction.response.send_message(
-            "/collect, /status, /stats, /keywords, /sources, /settings, /help",
+            embed=notice_embed(
+                "구직이 명령어",
+                "/collect 수집 실행 · /status 운영 상태 · /stats 누적 통계\n"
+                "/keywords 검색어 관리 · /sources 수집원 관리\n"
+                "/settings 수집 시간 확인·변경 · /help 도움말",
+            ),
             ephemeral=True,
         )
 
@@ -102,9 +111,13 @@ class GujigiBot(commands.Bot):
         if not await self.management_allowed(interaction):
             return
         rows = await self.store.keywords()
+        lines = [
+            f"{CATEGORY_LABELS[Category(category)]}: {safe(word, 80)}"
+            for category, word in rows
+            if category in Category.__members__
+        ]
         await interaction.response.send_message(
-            "\n".join(f"{category}: {word}" for category, word in rows)[:1900]
-            or "\ub4f1\ub85d\ub41c \uac80\uc0c9\uc5b4\uac00 \uc5c6\uc2b5\ub2c8\ub2e4.",
+            embed=notice_embed("검색어", "\n".join(lines)[:3000] or "등록된 검색어가 없습니다."),
             ephemeral=True,
         )
 
@@ -133,11 +146,14 @@ class GujigiBot(commands.Bot):
         if not await self.management_allowed(interaction):
             return
         rows = await self.store.source_rows()
+        lines = [
+            f"{SOURCE_LABELS.get(name, '기타 수집원')}: "
+            f"{'활성' if enabled else '비활성'} · "
+            f"{'문서화된 공개 API' if policy == 'DOCUMENTED_PUBLIC_API' else '정책 미확인'}"
+            for name, policy, enabled in rows
+        ]
         await interaction.response.send_message(
-            "\n".join(
-                f"{name}: {policy}, enabled={bool(enabled)}" for name, policy, enabled in rows
-            )
-            or "\uc218\uc9d1\uc6d0\uc774 \uc5c6\uc2b5\ub2c8\ub2e4.",
+            embed=notice_embed("수집원", "\n".join(lines) or "설정된 수집원이 없습니다."),
             ephemeral=True,
         )
 
@@ -165,7 +181,7 @@ class GujigiBot(commands.Bot):
             return
         scheduled = await self.store.setting("collection_time", "07:00")
         await interaction.response.send_message(
-            f"\uc77c\uc77c \uc218\uc9d1: {scheduled} KST", ephemeral=True
+            embed=notice_embed("수집 설정", f"일일 수집: {scheduled} KST"), ephemeral=True
         )
 
     async def settings_time(self, interaction: discord.Interaction, value: str):
@@ -304,6 +320,14 @@ class GujigiBot(commands.Bot):
         if not self.tree.get_commands(guild=discord.Object(id=self.guild_id)):
             self.tree.copy_global_to(guild=discord.Object(id=self.guild_id))
             await self.tree.sync(guild=discord.Object(id=self.guild_id))
+        try:
+            if (
+                await self.store.setting("presentation_version", "1") != "2"
+                and await self.refresh_existing_presentation()
+            ):
+                await self.store.set_setting("presentation_version", "2")
+        except Exception as exc:  # noqa: BLE001 - optional refresh cannot stop the scheduler
+            logger.warning("presentation refresh failed: %s", type(exc).__name__)
         if not self.daily.is_running():
             self.daily.start()
         local = datetime.now(SCHEDULE_KST)
@@ -380,7 +404,9 @@ class GujigiBot(commands.Bot):
                 continue
             try:
                 message = await channel.fetch_message(int(message_id))
-                if message.author.id == self.user.id:
+                if message.author.id == self.user.id and any(
+                    embed.footer.text == f"Gujigi job:{job_id}" for embed in message.embeds
+                ):
                     await message.edit(
                         view=posting_view(job, job_id, favorite, self.favorite_callback(job_id))
                     )
@@ -393,18 +419,31 @@ class GujigiBot(commands.Bot):
         if not await self.management_allowed(interaction):
             return
         jobs, pending = await self.store.counts()
-        enabled = [name for name, _, active in await self.store.source_rows() if active]
+        enabled = [
+            SOURCE_LABELS.get(name, "기타 수집원")
+            for name, _, active in await self.store.source_rows()
+            if active
+        ]
         scheduled = await self.store.setting("collection_time", "07:00")
         last_run = await self.store.latest_run()
         upcoming = next_run(datetime.now(KST), time.fromisoformat(scheduled))
-        await interaction.response.send_message(
-            f"공고 {jobs}건, 전송 대기 {pending}건\n"
-            f"수집 시각 {scheduled} KST · 활성 수집원 {', '.join(enabled) or '없음'}\n"
-            f"다음 수집 {upcoming:%Y-%m-%d %H:%M} KST · "
-            f"최근 실행 {last_run[0] if last_run else '없음'}\n"
-            f"AI 검색: {'작업자 설정됨·인증 미확인' if self.codex_spool else '비활성'}",
-            ephemeral=True,
+        embed = notice_embed("구직이 운영 상태", "Discord 연결 및 수집 설정 현황입니다.")
+        embed.add_field(name="저장 공고", value=f"{jobs}건", inline=True)
+        embed.add_field(name="전송 대기", value=f"{pending}건", inline=True)
+        embed.add_field(name="수집 시각", value=f"{scheduled} KST", inline=True)
+        embed.add_field(name="활성 수집원", value=", ".join(enabled) or "없음", inline=False)
+        embed.add_field(name="다음 수집", value=f"{upcoming:%Y.%m.%d %H:%M} KST", inline=False)
+        embed.add_field(
+            name="최근 실행",
+            value=STATE_LABELS.get(last_run[0], "확인 불가") if last_run else "없음",
+            inline=True,
         )
+        embed.add_field(
+            name="AI 검색",
+            value="작업자 설정됨 · 인증 상태 미확인" if self.codex_spool else "비활성화",
+            inline=True,
+        )
+        await interaction.response.send_message(embed=embed, ephemeral=True)
 
     async def collect_command(self, interaction: discord.Interaction, source: str | None = None):
         if not await self.management_allowed(interaction):
@@ -417,11 +456,16 @@ class GujigiBot(commands.Bot):
             await interaction.followup.send("알 수 없는 수집원입니다.", ephemeral=True)
             return
         summary = await self.collect(source, manual=True)
-        await interaction.followup.send(
-            f"수집 완료: 발견 {summary.discovered}, 적격 {summary.eligible}, "
-            f"신규 {summary.created}, 오류 {summary.failures}, 전송 대기 {summary.pending}",
-            ephemeral=True,
+        severity = "WARNING" if summary.failures or summary.pending else "SUCCESS"
+        embed = notice_embed(
+            "수동 수집 결과",
+            f"발견 {summary.discovered}건 · 원문 확인 {summary.verified}건 · "
+            f"적격 {summary.eligible}건\n신규 발송 {summary.notified}건 · "
+            f"중복 {summary.duplicate}건 · 오류 {summary.failures}건 · "
+            f"전송 대기 {summary.pending}건",
+            severity=severity,
         )
+        await interaction.followup.send(embed=embed, ephemeral=True)
 
     async def collect(self, source: str | None = None, *, manual: bool = False):
         async with self.run_lock:
@@ -483,12 +527,19 @@ class GujigiBot(commands.Bot):
             )
         return summary
 
-    async def operational_notice(self, content: str):
+    async def operational_notice(self, content: str, *, severity: str = "WARNING"):
         channel = self.channels_by_name.get("\uc218\uc9d1-\ub85c\uadf8")
         if channel is None:
             return
         try:
-            await channel.send(safe(content, 1800), allowed_mentions=discord.AllowedMentions.none())
+            await channel.send(
+                embed=notice_embed(
+                    "수집 일부 실패" if severity == "WARNING" else "수집 오류",
+                    f"{content}\n확인 시각: {datetime.now(KST):%Y.%m.%d %H:%M} KST",
+                    severity=severity,
+                ),
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
         except (discord.HTTPException, OSError, TimeoutError):
             logger.warning("operational Discord notice failed")
 
@@ -538,6 +589,67 @@ class GujigiBot(commands.Bot):
             summary.collector_status[name] = verified.collector_status.get("codex", result.status)
             summary.pending = verified.pending
 
+    async def refresh_existing_presentation(self) -> bool:
+        """One bounded, idempotent refresh of bot-owned messages in mapped channels."""
+        rows = await self.store.sent_messages()
+        if len(rows) > 100:
+            logger.warning("presentation refresh deferred: more than 100 saved messages")
+            return False
+        jobs = {job_id: await self.store.job(job_id) for job_id, _, _ in rows}
+        if self.lever_sites and any(
+            job and job.source.startswith("lever:") and not job.responsibilities_are_role_specific
+            for job in jobs.values()
+        ):
+            try:
+                current = await LeverCollector(self.lever_sites).collect()
+                by_identity = {(job.source, job.external_id): job for job in current}
+                for job_id, job in jobs.items():
+                    if job is None:
+                        continue
+                    candidate = by_identity.get((job.source, job.external_id))
+                    if candidate and candidate.responsibilities_are_role_specific:
+                        job.responsibilities = candidate.responsibilities
+                        job.responsibilities_are_role_specific = True
+                        await self.store.save(job)
+            except (OSError, ValueError, TimeoutError):
+                logger.warning("role section refresh unavailable; keeping source excerpt")
+        for job_id, destination, message_id in rows:
+            job = jobs.get(job_id)
+            name = (
+                "\uc990\uaca8\ucc3e\uae30"
+                if destination == "FAVORITE"
+                else DESTINATIONS.get(destination)
+            )
+            channel = self.channels_by_name.get(name)
+            if job is None or channel is None:
+                continue
+            try:
+                message = await channel.fetch_message(int(message_id))
+                if message.author.id != self.user.id or not any(
+                    embed.footer.text == f"Gujigi job:{job_id}" for embed in message.embeds
+                ):
+                    logger.warning(
+                        "presentation refresh skipped unmatched message for job %d", job_id
+                    )
+                    continue
+                await message.edit(
+                    embed=posting_embed(job, job_id),
+                    view=posting_view(
+                        job,
+                        job_id,
+                        await self.store.is_favorite(job_id),
+                        self.favorite_callback(job_id),
+                    ),
+                    allowed_mentions=discord.AllowedMentions.none(),
+                )
+            except discord.NotFound:
+                logger.warning("presentation refresh found missing message for job %d", job_id)
+            except (discord.HTTPException, OSError, TimeoutError):
+                logger.warning("presentation refresh failed for job %d", job_id)
+                return False
+        logger.info("presentation refreshed for %d saved messages", len(rows))
+        return True
+
     async def update_posting_messages(self, job_id: int, job):
         for saved_id, destination, message_id in await self.store.sent_messages():
             if saved_id != job_id:
@@ -551,7 +663,9 @@ class GujigiBot(commands.Bot):
                 continue
             try:
                 message = await channel.fetch_message(int(message_id))
-                if message.author.id == self.user.id:
+                if message.author.id == self.user.id and any(
+                    embed.footer.text == f"Gujigi job:{job_id}" for embed in message.embeds
+                ):
                     await message.edit(
                         embed=posting_embed(job, job_id),
                         view=posting_view(
@@ -581,7 +695,7 @@ class GujigiBot(commands.Bot):
             total_jobs, _ = await self.store.counts()
             scheduled = await self.store.setting("collection_time", "07:00")
             next_run = f"{(date.fromisoformat(local_date) + timedelta(days=1)).isoformat()} {scheduled} KST"
-            content = f"<@{self.owner_id}>\n" + daily_text(
+            content = summary_payload(
                 summary,
                 local_date,
                 reminders,
@@ -617,16 +731,24 @@ class GujigiBot(commands.Bot):
         channel = self.channels_by_name["\uc218\uc9d1-\uc694\uc57d"]
         marker = f"Gujigi summary:{local_date}"
         if state == "UNCERTAIN":
-            async for message in channel.history(limit=100):
-                if message.author.id == self.user.id and marker in message.content:
-                    await self.store.mark_summary_sent(local_date, message.id)
-                    return True
+            try:
+                async for message in channel.history(limit=100):
+                    if message.author.id == self.user.id and (
+                        marker in message.content
+                        or any(embed.footer.text == marker for embed in message.embeds)
+                    ):
+                        await self.store.mark_summary_sent(local_date, message.id)
+                        return True
+            except (discord.HTTPException, OSError, TimeoutError):
+                logger.warning("daily summary reconciliation could not read history")
             return False
         if not await self.store.mark_summary_sending(local_date):
             return False
         try:
+            embed = summary_embed_from_payload(content)
             message = await channel.send(
-                f"{content[:1900]}\n{marker}",
+                f"<@{self.owner_id}>\n{marker}" if embed else f"{content[:1900]}\n{marker}",
+                embed=embed,
                 allowed_mentions=discord.AllowedMentions(
                     users=[discord.Object(id=self.owner_id)],
                     everyone=False,
@@ -634,7 +756,7 @@ class GujigiBot(commands.Bot):
                     replied_user=False,
                 ),
             )
-        except (discord.HTTPException, OSError, TimeoutError):
+        except (discord.HTTPException, OSError, TimeoutError, ValueError, KeyError, TypeError):
             await self.store.mark_summary_uncertain(local_date)
             return False
         await self.store.mark_summary_sent(local_date, message.id)

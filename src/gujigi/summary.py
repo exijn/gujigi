@@ -1,4 +1,138 @@
+import json
+from dataclasses import asdict
+from datetime import date, datetime
+
+import discord
+
 from .collection import Summary
+from .discord_ui import ERROR_COLOR, SUCCESS_COLOR, WARNING_COLOR, safe
+from .display import CATEGORY_LABELS, SOURCE_LABELS, STATE_LABELS
+from .models import Category
+
+PAYLOAD_KIND = "gujigi.daily-summary.v2"
+WEEKDAYS = ("월요일", "화요일", "수요일", "목요일", "금요일", "토요일", "일요일")
+
+
+def summary_payload(
+    summary: Summary,
+    local_date: str,
+    reminders: list[str],
+    *,
+    existing: int = 0,
+    next_run: str = "",
+) -> str:
+    return json.dumps(
+        {
+            "kind": PAYLOAD_KIND,
+            "date": local_date,
+            "summary": asdict(summary),
+            "reminders": reminders,
+            "existing": existing,
+            "next_run": next_run,
+        },
+        ensure_ascii=False,
+    )
+
+
+def summary_embed_from_payload(content: str) -> discord.Embed | None:
+    """Return None only for legacy text; malformed structured records fail closed."""
+    if not content.lstrip().startswith("{"):
+        return None
+    data = json.loads(content)
+    if not isinstance(data, dict) or "kind" not in data:
+        return None
+    if data["kind"] != PAYLOAD_KIND:
+        if str(data["kind"]).startswith("gujigi.daily-summary."):
+            raise ValueError("unsupported summary payload version")
+        return None
+    return summary_embed(
+        Summary(**data["summary"]),
+        data["date"],
+        data["reminders"],
+        existing=data["existing"],
+        next_run=data["next_run"],
+    )
+
+
+def summary_embed(
+    summary: Summary,
+    local_date: str,
+    reminders: list[str],
+    *,
+    existing: int = 0,
+    next_run: str = "",
+) -> discord.Embed:
+    day = date.fromisoformat(local_date)
+    active = [
+        state for state in summary.collector_status.values() if state not in {"DISABLED", "SKIPPED"}
+    ]
+    total_failure = bool(
+        summary.failures
+        and not summary.discovered
+        and active
+        and all(
+            state in {"FAILED", "UNAVAILABLE", "UNCONFIGURED", "TIMEOUT", "INVALID"}
+            for state in active
+        )
+    )
+    if total_failure:
+        intro, color = "수집을 완료하지 못했어요. 수집원 상태를 확인해 주세요.", ERROR_COLOR
+    elif summary.failures:
+        intro, color = (
+            "일부 수집 과정에서 오류가 발생했어요. 아래 상태를 확인해 주세요.",
+            WARNING_COLOR,
+        )
+    elif summary.pending:
+        intro, color = "새 공고를 확인했지만 전송 대기 건이 남아 있어요.", WARNING_COLOR
+    elif summary.created:
+        intro, color = f"오늘 새로운 채용공고 {summary.created}건을 발견했어요!", SUCCESS_COLOR
+    else:
+        intro, color = "오늘 새로 발송할 채용공고는 없어요.", SUCCESS_COLOR
+    embed = discord.Embed(
+        title="일일 채용공고 수집 결과",
+        description=f"{day.year}년 {day.month}월 {day.day}일 {WEEKDAYS[day.weekday()]}\n{intro}",
+        color=color,
+    )
+    for name, count in (
+        ("발견", summary.discovered),
+        ("적격", summary.eligible),
+        ("신규 발송", summary.notified),
+    ):
+        embed.add_field(name=name, value=f"{count}건", inline=True)
+    categories = "\n".join(
+        f"{CATEGORY_LABELS[category]}: {summary.categories.get(category.value, 0)}건"
+        for category in Category
+    )
+    embed.add_field(name="직무별 신규 공고", value=categories, inline=False)
+    if summary.collector_status:
+        states = []
+        for name, state in summary.collector_status.items():
+            icon = "✅" if state == "SUCCESS" else "➖" if state in {"DISABLED", "SKIPPED"} else "⚠️"
+            states.append(
+                f"{icon} {SOURCE_LABELS.get(name, '기타 수집원')}: {STATE_LABELS.get(state, '상태 확인 필요')}"
+            )
+        embed.add_field(name="수집원 상태", value="\n".join(states)[:1024], inline=False)
+    processing = (
+        f"원문 확인 {summary.verified} · 조건 제외 {summary.rejected} · 중복 {summary.duplicate}\n"
+        f"무효 {summary.invalid} · 오류 {summary.failures} · 전송 대기 {summary.pending}\n"
+        f"기존 {existing} · 갱신 {len(summary.updated_ids)} · 마감 {summary.closed}"
+    )
+    embed.add_field(name="처리 내역", value=processing, inline=False)
+    embed.add_field(
+        name="즐겨찾기 마감 알림",
+        value=safe("\n".join(reminders), 800) if reminders else "오늘 예정된 알림이 없어요.",
+        inline=False,
+    )
+    schedule = f"소요 시간 {summary.duration_seconds:.2f}초"
+    if next_run:
+        try:
+            upcoming = datetime.strptime(next_run, "%Y-%m-%d %H:%M KST")
+            schedule = f"다음 수집 {upcoming:%Y.%m.%d %H:%M} KST · {schedule}"
+        except ValueError:
+            schedule = f"다음 수집 확인 불가 · {schedule}"
+    embed.add_field(name="일정", value=schedule, inline=False)
+    embed.set_footer(text=f"Gujigi summary:{local_date}")
+    return embed
 
 
 def daily_text(

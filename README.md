@@ -42,6 +42,6 @@ SQLite는 Compose의 영속 볼륨에 저장합니다. 백업은 실행 중 DB �
 
 AI 검색 작업자는 선택형 `codex` Compose 프로필입니다. 봇에는 전용 인증 저장소가 마운트되지 않으며 작업자는 Discord 토큰과 운영 DB를 받지 않습니다. 공식 `codex login --device-auth` 절차를 작업자의 `/app/auth` 디렉터리에서 별도로 완료하고, 실제 구독 실행과 원문 재검증을 확인하기 전에는 `CODEX_ENABLED=false`로 유지합니다. AI 후보는 구성된 Greenhouse·Lever 게시판의 공식 API에서 동일 원문 URL이 다시 확인될 때만 일반 수집 절차에 들어갑니다.
 
-Greenhouse와 Lever의 문서화된 공개 읽기 API만 수집기로 등록했습니다. 플랫폼별 반복 수집 허용 여부가 불명확한 사이트와 SearXNG·Playwright는 활성화하지 않았습니다. 2026-12-04 실측한 Palantir Lever 게시판에서는 서울 원문 공고 5건 중 1건을 현재 조건에 맞게 확인했습니다. `--lever Palantir=palantir`로 재현할 수 있습니다. GitLab, Xsolla, Sonatus, Seoul Robotics 공개 게시판에서는 적격 공고가 0건이었습니다. Discord 실서버 연결과 Codex 구독 실행은 아직 확인되지 않았습니다.
+Greenhouse와 Lever의 문서화된 공개 읽기 API만 수집기로 등록했습니다. 플랫폼별 반복 수집 허용 여부가 불명확한 사이트와 SearXNG·Playwright는 활성화하지 않았습니다. 2026-12-04 실측한 Palantir Lever 게시판에서는 서울 원문 공고 5건 중 1건을 현재 조건에 맞게 확인했습니다. `--lever Palantir=palantir`로 재현할 수 있습니다. GitLab, Xsolla, Sonatus, Seoul Robotics 공개 게시판에서는 적격 공고가 0건이었습니다. Discord 실서버 연결과 실제 공고·일일 요약 발송은 확인했습니다. Codex 구독 실행은 아직 확인되지 않았습니다.
 
 자세한 구조, 수집원 근거, 운영 절차는 [구조](docs/architecture.md), [수집원](docs/sources.md), [운영](docs/operations.md)에 정리했습니다. Ashby 공개 API에서는 적격 후보를 확인했지만 제3자 반복 수집 권한이 확인되지 않아 운영 발송 대상이 아닙니다.

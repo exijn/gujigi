@@ -45,6 +45,7 @@ class Job(BaseModel):
     salary: str | None = None
     technologies: list[str] = Field(default_factory=list)
     responsibilities: str | None = None
+    responsibilities_are_role_specific: bool = False
     business_type: str | None = None
     posted_date: date | None = None
     deadline: date | None = None

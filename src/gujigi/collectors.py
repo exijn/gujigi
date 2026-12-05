@@ -47,6 +47,42 @@ def plain(html: str) -> str:
     return re.sub(r"\s+", " ", unescape(" ".join(parser.parts))).strip()
 
 
+ROLE_HEADING = re.compile(
+    r"core responsibilities|key responsibilities|^responsibilities$|"
+    r"what you(?:'|’)?ll do|담당 업무|주요 업무",
+    re.IGNORECASE,
+)
+
+
+def role_responsibilities(description: str, sections: list[tuple[str, str]]) -> str | None:
+    """Use an explicitly labeled role section, never a company introduction."""
+    for heading, content in sections:
+        if ROLE_HEADING.search(heading) and content.strip():
+            return content.strip()[:800]
+    match = re.search(
+        r"(?:^|\n)\s*(?:Core Responsibilities|Key Responsibilities|Responsibilities|"
+        r"What You(?:'|’)?ll Do|담당 업무|주요 업무)\s*\n",
+        description,
+        re.IGNORECASE,
+    )
+    if match is None:
+        return None
+    lines = description[match.end() :].splitlines()
+    bullets = []
+    for line in lines:
+        line = line.strip().lstrip("•●- ").strip()
+        if not line:
+            if bullets:
+                break
+            continue
+        if not bullets and len(line) < 60 and line.endswith(":"):
+            break
+        bullets.append(f"• {line}")
+        if len(bullets) == 4:
+            break
+    return "\n".join(bullets)[:800] or None
+
+
 def career_field_status(entry: bool, minimum: int | None) -> FieldStatus:
     if entry and minimum is not None and minimum >= 3:
         return FieldStatus.CONFLICT
@@ -291,15 +327,17 @@ class LeverCollector:
                         ):
                             self.errors.append(f"{site}: invalid posting URL")
                             continue
-                        description = plain(
+                        raw_description = (
                             row.get("descriptionPlain") or row.get("description") or ""
                         )
+                        description = plain(raw_description)
                         sections = [
                             (str(item.get("text") or ""), plain(str(item.get("content") or "")))
                             for item in row.get("lists", [])
                             if isinstance(item, dict)
                         ]
                         full_description = " ".join([description, *(text for _, text in sections)])
+                        role_text = role_responsibilities(raw_description, sections)
                         if len(full_description) > 12000:
                             self.errors.append(f"{site}: posting too long")
                             continue
@@ -349,7 +387,8 @@ class LeverCollector:
                                 source=f"lever:{site}",
                                 external_id=str(row["id"]),
                                 location=location,
-                                responsibilities=description[:500],
+                                responsibilities=role_text or description[:500],
+                                responsibilities_are_role_specific=bool(role_text),
                                 technologies=extract_technologies(full_description),
                                 business_type=business_type(full_description),
                                 evidence=[required_description[:2000]],
