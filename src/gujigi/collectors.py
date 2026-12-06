@@ -193,7 +193,14 @@ def normalize_greenhouse(company: str, board: str, row: dict) -> Job:
             re.IGNORECASE,
         )
     )
-    minimum = minimum_experience(qualifications)
+    minimum = max(
+        (
+            value
+            for value in (minimum_experience(qualifications), minimum_experience(title))
+            if value is not None
+        ),
+        default=None,
+    )
     edu_text = mandatory_degree(qualifications)
     employment = employment_from_text(title, qualifications)
     deadline = explicit_deadline(description)
@@ -371,7 +378,17 @@ class LeverCollector:
                             [mandatory_text(description)]
                             + [mandatory_text(text) for text in requirement_sections]
                         )
-                        minimum = minimum_experience(required_description)
+                        minimum = max(
+                            (
+                                value
+                                for value in (
+                                    minimum_experience(required_description),
+                                    minimum_experience(row["text"]),
+                                )
+                                if value is not None
+                            ),
+                            default=None,
+                        )
                         degree = mandatory_degree(required_description)
                         employment = employment_from_text(row["text"], commitment)
                         if "intern" in commitment.casefold():
@@ -445,7 +462,14 @@ def normalize_ashby(company: str, board: str, row: dict) -> Job:
     if not company.strip() or not title or not description:
         raise ValueError("incomplete original posting")
     required = mandatory_text(description)
-    minimum = minimum_experience(required)
+    minimum = max(
+        (
+            value
+            for value in (minimum_experience(required), minimum_experience(title))
+            if value is not None
+        ),
+        default=None,
+    )
     degree = mandatory_degree(required)
     entry = bool(
         re.search(r"\uc2e0\uc785|entry.level|new graduate|junior", title, re.IGNORECASE)
@@ -540,4 +564,117 @@ class AshbyCollector:
                                 )
                 except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
                     self.errors.append(f"{board}: {type(exc).__name__}")
+        return jobs
+
+
+def normalize_workable(company: str, account: str, row: dict) -> Job:
+    shortcode = str(row["shortcode"])
+    if not re.fullmatch(r"[A-Za-z0-9]{5,20}", shortcode):
+        raise ValueError("invalid Workable shortcode")
+    url = str(row["url"])
+    parts = urlsplit(url)
+    if (
+        parts.scheme != "https"
+        or parts.hostname != "apply.workable.com"
+        or parts.username
+        or parts.password
+        or parts.port not in (None, 443)
+        or parts.path.rstrip("/") != f"/j/{shortcode}"
+        or parts.query
+        or parts.fragment
+    ):
+        raise ValueError("unexpected Workable posting URL")
+    if row.get("country") not in {"South Korea", "Korea", "Republic of Korea"} and not any(
+        location.get("countryCode") == "KR" for location in row.get("locations", [])
+    ):
+        raise ValueError("outside South Korea")
+    title = str(row["title"]).strip()
+    description = plain(str(row.get("description") or ""))
+    if not title or not description or len(description) > 12000:
+        raise ValueError("incomplete Workable posting")
+    required = mandatory_text(description)
+    minimum = max(
+        (
+            value
+            for value in (minimum_experience(required), minimum_experience(title))
+            if value is not None
+        ),
+        default=None,
+    )
+    entry = bool(re.search(r"신입|entry.level|new graduate|junior", title, re.IGNORECASE))
+    degree = mandatory_degree(required)
+    employment = str(row.get("employment_type") or "").strip()
+    if not employment:
+        employment = employment_from_text(title, required) or ""
+    elif "intern" in employment.casefold():
+        employment = employment_from_text(f"{title} Intern", description) or employment
+    return Job(
+        company=company,
+        title=title,
+        url=url,
+        source=f"workable:{account}",
+        external_id=shortcode,
+        location=str(row.get("city") or "South Korea"),
+        responsibilities=description[:500],
+        technologies=extract_technologies(description),
+        business_type=business_type(description),
+        evidence=[description[:2000]],
+        entry_level=entry if entry else None,
+        min_years=minimum,
+        career_text=(f"{minimum} years minimum" if minimum is not None else None),
+        education_text=degree,
+        employment_type=employment,
+        status=RecruitmentStatus.OPEN,
+        verified_at=datetime.now(UTC),
+        education_status=FieldStatus.PRESENT if degree else FieldStatus.UNSPECIFIED,
+        career_status=career_field_status(entry, minimum),
+        employment_status=FieldStatus.PRESENT if employment else FieldStatus.UNSPECIFIED,
+        original_verified=True,
+        identity_key=f"workable:{account}:{shortcode}",
+    )
+
+
+class WorkableCollector:
+    """Officially documented public published-jobs feed on a fixed Workable host."""
+
+    name = "workable"
+
+    def __init__(self, accounts: dict[str, str], transport=None):
+        self.accounts = accounts
+        self.transport = transport
+        self.errors: list[str] = []
+        self.partial_jobs: list[Job] = []
+
+    async def collect(self) -> list[Job]:
+        self.errors = []
+        jobs = self.partial_jobs = []
+        async with httpx.AsyncClient(
+            timeout=12,
+            follow_redirects=False,
+            transport=self.transport,
+            headers={
+                "User-Agent": "Gujigi/1.0 personal recruitment discovery",
+                "Accept-Encoding": "identity",
+            },
+        ) as client:
+            for company, account in self.accounts.items():
+                if not BOARD.fullmatch(account):
+                    self.errors.append(f"invalid Workable account: {company}")
+                    continue
+                try:
+                    data = await bounded_json(
+                        client,
+                        f"https://apply.workable.com/api/v1/widget/accounts/{account}",
+                        {"details": "true"},
+                    )
+                    for row in data.get("jobs", []):
+                        try:
+                            jobs.append(normalize_workable(company, account, row))
+                        except (KeyError, TypeError, ValueError) as exc:
+                            if str(exc) != "outside South Korea":
+                                self.errors.append(
+                                    f"{account}: invalid posting: {type(exc).__name__}"
+                                )
+                except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+                    self.errors.append(f"{account}: {type(exc).__name__}")
         return jobs

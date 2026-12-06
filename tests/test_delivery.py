@@ -125,6 +125,9 @@ async def test_owner_favorite_interaction_and_unauthorized_rejection(tmp_path):
     store = Store(tmp_path / "buttons.db")
     await store.initialize()
     await store.register_source("greenhouse", "https://developers.greenhouse.io/job-board.html")
+    await store.register_configured_board(
+        "greenhouse", "example", "https://docs.greenhouse.io/job-board"
+    )
     job = Job(
         company="Example",
         title="Backend Engineer",

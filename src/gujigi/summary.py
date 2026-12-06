@@ -119,6 +119,25 @@ def summary_embed(
         f"기존 {existing} · 갱신 {len(summary.updated_ids)} · 마감 {summary.closed}"
     )
     embed.add_field(name="처리 내역", value=processing, inline=False)
+    if summary.candidate_pending:
+        embed.add_field(
+            name="원문 검증 대기 후보", value=f"{summary.candidate_pending}건", inline=False
+        )
+    if summary.rejection_reasons:
+        reasons = ", ".join(
+            f"{safe(reason, 50)} {count}"
+            for reason, count in sorted(
+                summary.rejection_reasons.items(), key=lambda item: -item[1]
+            )[:8]
+        )
+        embed.add_field(name="제외 사유", value=reasons[:1024], inline=False)
+    if summary.source_metrics:
+        sources = "\n".join(
+            f"{safe(source, 55)}: 발견 {counts.get('discovered', 0)} · "
+            f"확인 {counts.get('verified', 0)} · 적격 {counts.get('eligible', 0)}"
+            for source, counts in sorted(summary.source_metrics.items())[:12]
+        )
+        embed.add_field(name="수집원별 결과", value=sources[:1024], inline=False)
     embed.add_field(
         name="즐겨찾기 마감 알림",
         value=safe("\n".join(reminders), 800) if reminders else "오늘 예정된 알림이 없어요.",

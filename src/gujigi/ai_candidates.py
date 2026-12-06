@@ -1,5 +1,7 @@
-"""Verify untrusted AI discoveries against configured authoritative API boards."""
+"""Keep untrusted discoveries pending until an authoritative board verifies them."""
 
+import ipaddress
+import re
 from urllib.parse import urlsplit, urlunsplit
 
 from .codex_worker import Candidate
@@ -21,14 +23,72 @@ def canonical_url(value: str) -> str:
     return urlunsplit(("https", parts.netloc.casefold(), parts.path.rstrip("/"), "", ""))
 
 
+def candidate_url(value: str) -> str:
+    """Store public HTTPS discoveries without fetching arbitrary hosts."""
+    parts = urlsplit(value)
+    host = (parts.hostname or "").casefold()
+    if (
+        parts.scheme != "https"
+        or not host
+        or parts.username
+        or parts.password
+        or parts.port not in (None, 443)
+        or len(value) > 2000
+        or host == "localhost"
+        or host.endswith((".localhost", ".local"))
+        or "." not in host
+    ):
+        raise ValueError("unsafe candidate URL")
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        pass
+    else:
+        raise ValueError("literal IP candidate URL")
+    if host == "apply.workable.com":
+        segments = parts.path.strip("/").split("/")
+        if (
+            len(segments) == 3
+            and segments[1] == "j"
+            and re.fullmatch(r"[A-Za-z0-9]{5,20}", segments[2])
+        ):
+            return f"https://apply.workable.com/j/{segments[2]}"
+    query = (
+        ""
+        if host in {"job-boards.greenhouse.io", "boards.greenhouse.io", "jobs.lever.co"}
+        else parts.query
+    )
+    return urlunsplit(("https", host, parts.path.rstrip("/") or "/", query, ""))
+
+
+def board_identity(value: str) -> tuple[str, str] | None:
+    parts = urlsplit(value)
+    segments = parts.path.strip("/").split("/")
+    if parts.hostname in {"job-boards.greenhouse.io", "boards.greenhouse.io"}:
+        if len(segments) == 3 and segments[1] == "jobs":
+            kind, token = "greenhouse", segments[0]
+        else:
+            return None
+    elif parts.hostname == "jobs.lever.co" and len(segments) == 2:
+        kind, token = "lever", segments[0]
+    elif parts.hostname == "apply.workable.com" and len(segments) == 3 and segments[1] == "j":
+        kind, token = "workable", segments[0]
+    else:
+        return None
+    if not re.fullmatch(r"[A-Za-z0-9-]{1,80}", token):
+        return None
+    return kind, token
+
+
 class VerifiedCandidateCollector:
     """AI output can only select a posting already present on an approved board."""
 
     name = "codex"
 
-    def __init__(self, candidates: list[Candidate], approved_collectors):
+    def __init__(self, candidates: list[Candidate], approved_collectors, store=None):
         self.candidates = candidates
         self.approved_collectors = approved_collectors
+        self.store = store
         self.errors: list[str] = []
         self.partial_jobs: list[Job] = []
 
@@ -37,7 +97,16 @@ class VerifiedCandidateCollector:
         requested = set()
         for candidate in self.candidates:
             try:
-                requested.add(canonical_url(str(candidate.url)))
+                url = candidate_url(str(candidate.url))
+                requested.add(url)
+                if self.store is not None:
+                    board = board_identity(str(candidate.url))
+                    source = f"{board[0]}:{board[1]}" if board else None
+                    await self.store.queue_candidate(
+                        url, candidate.company, candidate.title, source
+                    )
+                    if board:
+                        await self.store.propose_board(*board, url)
             except ValueError:
                 self.errors.append("invalid candidate URL")
         verified = self.partial_jobs = []
@@ -50,11 +119,16 @@ class VerifiedCandidateCollector:
                 continue
             self.errors.extend(getattr(collector, "errors", []))
             for posting in postings:
-                identity = canonical_url(str(posting.url))
+                identity = candidate_url(str(posting.url))
                 if identity in requested and identity not in found:
                     verified.append(posting)
                     found.add(identity)
-        self.errors.extend(
-            "candidate not found on approved original board" for _ in requested - found
-        )
+                    if self.store is not None:
+                        await self.store.set_candidate_status(
+                            identity, "VERIFIED", "original API match"
+                        )
+        if self.store is None:
+            self.errors.extend(
+                "candidate not found on approved original board" for _ in requested - found
+            )
         return verified

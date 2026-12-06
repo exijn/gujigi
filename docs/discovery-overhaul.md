@@ -1,0 +1,23 @@
+# 채용 발견과 원문 검증
+
+Codex 검색 결과는 공고가 아니라 **미검증 후보**다. HTTPS URL, 회사명, 제목만 `candidate_queue`에 보존한다. 임의 회사 도메인은 자동 요청하지 않는다. Greenhouse, Lever, Workable URL에서 게시판 식별자를 찾으면 `sources`에 비활성·승인 대기 상태로 제안한다. 소유자의 `/sources approve`는 해당 업체의 문서 URL과 실제 한국 공고가 있는 공개 API 응답을 확인한다. 이어 `/sources enable`로 켜야 수집한다. 원문 API에 일치하지 않는 후보는 발송하지 않는다. `/candidates list|reject`로 대기 후보를 관리한다.
+
+정기 수집은 기존 설정 게시판을 유지하고 승인된 신규 게시판을 하루 최대 12개씩 순환한다. 초기 백필은 `gujigi backfill`로 각 허용 게시판의 전체 공개 목록을 조회하며 게시 날짜를 제한하지 않는다. 완료된 게시판은 `backfill_progress`에 기록해 재시작 시 건너뛴다. 기존 `jobs`, `job_sources`, `job_messages` 고유 제약과 발송 상태는 그대로 사용한다. **운영 DB 마이그레이션 전 SQLite Backup API로 일관된 백업을 만들어야 한다.** 백필 CLI 자체는 Discord 메시지를 발송하지 않는다.
+
+## 수집 경로 근거
+
+| 방식 | 근거 | 운영 상태 |
+| --- | --- | --- |
+| Greenhouse 공개 Job Board API | [공식 문서](https://docs.greenhouse.io/job-board) | 확인된 게시판만 활성화 |
+| Lever 공개 Postings API | [공식 문서](https://github.com/lever/postings-api) | 확인된 게시판만 활성화 |
+| Workable 공개 공고 위젯 API | [공식 도움말](https://help.workable.com/hc/en-us/articles/4903195036183-Troubleshooting-API-issues) | 확인된 계정만 활성화. 문서 주소는 `apply.workable.com/api/v1/widget/accounts/...`로 리다이렉트되므로 고정된 최종 주소에 직접 GET |
+| Ashby 공개 Job Postings API | [공식 문서](https://developers.ashbyhq.com/docs/public-job-posting-api) | 반복 수집 권한 확인 전 비활성 |
+| Ninehire API | [공식 연동 가이드](https://guide.ninehire.com/ko/articles/14664598-api-%EC%97%B0%EB%8F%99) | 회사 워크스페이스별 Bearer API 키 필요. 해당 회사의 권한 없이 사용 불가; 비활성 |
+| Greeting Open API | [공식 인증 문서](https://guide.greetinghr.com/ko/articles/crtfd-1d1b706f) | 비즈니스 플랜의 회사 워크스페이스 API 키 필요. 해당 회사 권한 없이 사용 불가; 비활성 |
+| Workday, 국내 채용 플랫폼 | 개별 약관과 공식 공개 피드 확인 필요 | 비활성 |
+
+## 실측 기준
+
+2026-12-06 기준 기존 Palantir Lever 게시판은 서울 공고 5건 확인, 적격 1건이었다. 2026-12-07 별도 시험 DB에서 Palantir·Krafton·LG AI Research는 합계 93건 발견·원문 확인, 적격 1건, 제외 50건, 필드 미확인 42건, 파싱 오류 11건이었다. 학위·제목 경력 파서의 오분류를 고친 뒤의 값이다. Workable의 Lunit·AIRS Medical·LVIS는 19건 확인, 적격 0건, 제외 19건, 오류 0건이었다. LVIS의 신입 지원 가능 공고도 기본 자격에 학사 학위를 요구하므로 제외했다. 이 시험은 **발견 범위가 넓어졌음**을 보이지만 적격 공고 수 증가는 아직 입증하지 못한다. 시험 DB의 대기 메시지는 운영 Discord로 발송하지 않았다.
+
+수집 요약의 `source_metrics`와 `rejection_reasons`, SQLite `source_statistics`에 발견·원문 확인·적격·제외·무효 수치를 저장한다. 기존 구조화 요약은 새 필드의 기본값으로 역직렬화되며 기존 메시지 ID는 변경하지 않는다.

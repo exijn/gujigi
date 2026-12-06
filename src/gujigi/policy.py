@@ -99,6 +99,20 @@ def mandatory_degree(description: str) -> str | None:
     match = DEGREE.search(required)
     if match:
         return match.group()
+    if re.search(
+        r"\b(?:requirements|basic qualifications|required qualifications|minimum qualifications)\b"
+        r"|필수\s*요건|자격\s*요건",
+        required,
+        re.IGNORECASE,
+    ):
+        for match in re.finditer(
+            r"\b(?:bachelor.?s?|associate|college|university)\s+degree\b|학사|대졸|전문대",
+            required,
+            re.IGNORECASE,
+        ):
+            after = required[match.end() : match.end() + 60]
+            if not re.match(r"[^.;]{0,45}(?:preferred|a plus|우대)", after, re.IGNORECASE):
+                return match.group()
     for match in re.finditer(
         r"\b(?:engineering degree|degree in engineering)\b|\uacf5\ud559\s*\ud559\uc704",
         required,
@@ -201,12 +215,15 @@ def eligible(job: Job) -> tuple[bool, str]:
         return False, "closed"
     if SENIOR.search(job.title) and job.entry_level is not True:
         return False, "senior-only role"
-    if job.min_years is not None and job.min_years >= 3:
+    title_minimum = minimum_experience(job.title)
+    if (job.min_years is not None and job.min_years >= 3) or (
+        title_minimum is not None and title_minimum >= 3
+    ):
         return False, "minimum career exceeds two years"
     if job.entry_level is False and job.min_years is None:
         return False, "entry level excluded"
     education = job.education_text or ""
-    if mandatory_degree(education):
+    if mandatory_degree(education) or (education and mandatory_degree(f"Required: {education}")):
         return False, "mandatory degree"
     if not education and mandatory_degree(" ".join(job.evidence)):
         return False, "mandatory degree in original text"

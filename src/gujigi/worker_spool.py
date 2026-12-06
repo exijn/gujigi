@@ -17,6 +17,7 @@ JOB_FILE = re.compile(r"^[0-9a-f]{32}\.json$")
 class Request(BaseModel):
     id: UUID
     expanded: bool = False
+    keywords: list[str] = Field(default_factory=list, max_length=30)
 
 
 class Result(BaseModel):
@@ -69,9 +70,11 @@ def clean_stale(root: Path, *, max_age_seconds: int = 86_400) -> int:
     return removed
 
 
-async def submit(root: Path, *, expanded: bool = False, timeout: float = 150) -> Result:
+async def submit(
+    root: Path, *, expanded: bool = False, keywords: list[str] | None = None, timeout: float = 150
+) -> Result:
     requests, results = spool_paths(root)
-    request = Request(id=uuid4(), expanded=expanded)
+    request = Request(id=uuid4(), expanded=expanded, keywords=(keywords or [])[:30])
     request_path = requests / f"{request.id.hex}.json"
     result_path = results / f"{request.id.hex}.json"
     publish(request_path, request.model_dump_json())
@@ -110,7 +113,9 @@ async def process_once(root: Path, auth_directory: Path) -> int:
         if target.exists():
             continue
         try:
-            status, candidates = await discover(auth_directory, expanded=request.expanded)
+            status, candidates = await discover(
+                auth_directory, expanded=request.expanded, keywords=request.keywords
+            )
         except Exception:  # noqa: BLE001 - worker failure becomes a recorded result
             status, candidates = "FAILED", []
         result = Result(id=request.id, status=status, candidates=candidates)

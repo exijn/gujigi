@@ -25,9 +25,12 @@ class Summary:
     failures: int = 0
     closed: int = 0
     pending: int = 0
+    candidate_pending: int = 0
     notified: int = 0
     duration_seconds: float = 0.0
     categories: dict[str, int] = field(default_factory=dict)
+    rejection_reasons: dict[str, int] = field(default_factory=dict)
+    source_metrics: dict[str, dict[str, int]] = field(default_factory=dict)
     collector_status: dict[str, str] = field(default_factory=dict)
     updated_ids: list[int] = field(default_factory=list)
 
@@ -55,13 +58,26 @@ async def collect_once(store: Store, collectors) -> Summary:
         )
         for job in candidates:
             summary.discovered += 1
+            source = job.source if isinstance(job, Job) else name
+            metrics = summary.source_metrics.setdefault(source, {})
+            metrics["discovered"] = metrics.get("discovered", 0) + 1
+
+            def reject(reason: str, *, invalid: bool = False, metrics=metrics):
+                key = "invalid" if invalid else "rejected"
+                metrics[key] = metrics.get(key, 0) + 1
+                summary.rejection_reasons[reason] = summary.rejection_reasons.get(reason, 0) + 1
+
             if not isinstance(job, Job):
                 summary.invalid += 1
+                reject("invalid_record", invalid=True)
                 continue
             if not job.original_verified or job.verified_at is None:
                 summary.invalid += 1
+                reject("unverified_original", invalid=True)
                 continue
             summary.verified += 1
+            metrics["verified"] = metrics.get("verified", 0) + 1
+            await store.verify_queued_url(str(job.url))
             if job.status == RecruitmentStatus.CLOSED:
                 existing_id = await store.find_job_id(job)
                 if existing_id is not None:
@@ -78,6 +94,7 @@ async def collect_once(store: Store, collectors) -> Summary:
                         summary.duplicate += 1
                 else:
                     summary.rejected += 1
+                    reject("closed")
                 continue
             existing_id = await store.find_job_id(job)
             previous = await store.job(existing_id) if existing_id is not None else None
@@ -90,25 +107,32 @@ async def collect_once(store: Store, collectors) -> Summary:
                 continue
             if not job.location:
                 summary.invalid += 1
+                reject("missing_location", invalid=True)
                 continue
             if job.education_status in {FieldStatus.UNPARSED, FieldStatus.CONFLICT}:
                 summary.invalid += 1
+                reject("education_unresolved", invalid=True)
                 continue
             if job.career_status in {FieldStatus.UNPARSED, FieldStatus.CONFLICT}:
                 summary.invalid += 1
+                reject("career_unresolved", invalid=True)
                 continue
             if job.employment_status in {FieldStatus.UNPARSED, FieldStatus.CONFLICT}:
                 summary.invalid += 1
+                reject("employment_unresolved", invalid=True)
                 continue
             if job.employment_type is None:
                 summary.invalid += 1
+                reject("employment_missing", invalid=True)
                 continue
-            allowed, _ = eligible(job)
+            allowed, reason = eligible(job)
             if not allowed or job.status == RecruitmentStatus.CLOSED:
                 summary.rejected += 1
+                reject(str(reason or "closed"))
                 continue
             if is_excluded_role(job.title):
                 summary.rejected += 1
+                reject("excluded_role")
                 continue
             if job.category is None:
                 job.category = classify(job.title, job.responsibilities or "")
@@ -123,12 +147,15 @@ async def collect_once(store: Store, collectors) -> Summary:
                         break
             if job.category == Category.OTHER and not is_it_role(job.title):
                 summary.rejected += 1
+                reject("non_it_role")
                 continue
             summary.eligible += 1
+            metrics["eligible"] = metrics.get("eligible", 0) + 1
             try:
                 _, created = await store.save(job)
             except (OSError, ValueError, TypeError, sqlite3.Error):
                 summary.invalid += 1
+                reject("save_failed", invalid=True)
                 continue
             if created:
                 summary.created += 1
@@ -140,12 +167,14 @@ async def collect_once(store: Store, collectors) -> Summary:
                     exclude={"verified_at"}
                 ):
                     summary.updated_ids.append(existing_id)
-        if not errors and name in {"greenhouse", "lever"}:
+        if not errors and name in {"greenhouse", "lever", "workable"}:
             await store.mark_unseen_attempts(
                 name,
                 {str(job.url) for job in candidates if isinstance(job, Job)},
                 datetime.now(KST).date(),
             )
     _, summary.pending = await store.counts()
+    summary.candidate_pending = await store.candidate_pending_count()
+    await store.record_source_statistics(summary.source_metrics)
     summary.duration_seconds = round(monotonic() - started, 2)
     return summary

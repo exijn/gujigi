@@ -18,3 +18,4 @@ spool/
 *.log
 .idea/
 .work-state
+.test-tmp/

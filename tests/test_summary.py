@@ -1,5 +1,5 @@
 from gujigi.collection import Summary
-from gujigi.summary import daily_text
+from gujigi.summary import daily_text, summary_embed_from_payload, summary_payload
 
 
 def test_daily_summary_distinguishes_zero_from_failed_collection():
@@ -16,3 +16,18 @@ def test_daily_summary_distinguishes_zero_from_failed_collection():
     assert "7" in text
     failed = Summary(failures=1, collector_status={"greenhouse": "FAILED"})
     assert "greenhouse=FAILED" in daily_text(failed, "2026-12-04", [])
+
+
+def test_summary_embed_includes_source_and_rejection_metrics():
+    summary = Summary(
+        discovered=3,
+        verified=3,
+        candidate_pending=1,
+        rejection_reasons={"mandatory degree": 2},
+        source_metrics={"workable:example": {"discovered": 3, "verified": 3, "eligible": 1}},
+    )
+    embed = summary_embed_from_payload(summary_payload(summary, "2026-12-07", []))
+    fields = {field.name: field.value for field in embed.fields}
+    assert "mandatory degree" in fields["제외 사유"]
+    assert "workable:example" in fields["수집원별 결과"]
+    assert fields["원문 검증 대기 후보"] == "1건"

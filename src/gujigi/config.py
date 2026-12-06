@@ -17,6 +17,7 @@ class Settings(BaseSettings):
     collection_time: str = "07:00"
     greenhouse_boards: str = ""
     lever_sites: str = ""
+    workable_accounts: str = ""
     codex_enabled: bool = False
     codex_spool: Path = Path("/app/spool")
     log_level: str = "INFO"

@@ -5,7 +5,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from gujigi.ai_candidates import VerifiedCandidateCollector, canonical_url
+from gujigi.ai_candidates import (
+    VerifiedCandidateCollector,
+    board_identity,
+    candidate_url,
+    canonical_url,
+)
 from gujigi.bot import GujigiBot
 from gujigi.codex_worker import Candidate
 from gujigi.collection import Summary
@@ -24,6 +29,15 @@ def test_candidate_url_canonicalization():
         canonical_url("https://user:pass@job-boards.greenhouse.io/example/jobs/1")
     with pytest.raises(ValueError):
         canonical_url("https://localhost/jobs/1")
+    assert candidate_url("https://careers.example.com/jobs/1?tracking=x") == (
+        "https://careers.example.com/jobs/1?tracking=x"
+    )
+    with pytest.raises(ValueError):
+        candidate_url("https://127.0.0.1/jobs/1")
+    assert candidate_url("https://apply.workable.com/lunit/j/ABC1234567/?source=search") == (
+        "https://apply.workable.com/j/ABC1234567"
+    )
+    assert board_identity("https://apply.workable.com/lunit/j/ABC1234567/") == ("workable", "lunit")
 
 
 @pytest.mark.asyncio
@@ -131,7 +145,7 @@ async def test_ai_collector_clears_previous_run_errors():
 async def test_ai_daily_passes_are_bounded(monkeypatch, tmp_path):
     calls = []
 
-    async def fake_submit(_spool, *, expanded):
+    async def fake_submit(_spool, *, expanded, keywords):
         calls.append(expanded)
         return SimpleNamespace(status="SUCCESS", candidates=[])
 
@@ -147,3 +161,108 @@ async def test_ai_daily_passes_are_bounded(monkeypatch, tmp_path):
         assert summary.collector_status["codex_expanded"] == "SUCCESS"
     finally:
         await bot.close()
+
+
+@pytest.mark.asyncio
+async def test_new_board_candidate_is_persisted_and_requires_approval(tmp_path):
+    store = Store(tmp_path / "queue.db")
+    await store.initialize()
+    url = "https://jobs.lever.co/newcompany/12345678-1234-1234-1234-123456789abc"
+    candidate = Candidate(company="New Company", title="Junior Backend", url=url)
+    collector = VerifiedCandidateCollector([candidate], [], store)
+    assert await collector.collect() == []
+    assert board_identity(url) == ("lever", "newcompany")
+    assert (await store.pending_candidates())[0][3] == url
+    assert not await store.set_source_enabled("lever:newcompany", True)
+    assert not await store.source_deliverable("lever:newcompany")
+    assert await store.approve_board("lever:newcompany", "https://github.com/lever/postings-api")
+    assert await store.set_source_enabled("lever:newcompany", True)
+    assert await store.source_deliverable("lever:newcompany")
+    assert not await store.source_deliverable("lever:unapproved")
+    assert ("lever:newcompany", "newcompany", 1) in await store.board_rows()
+    await store.set_candidate_status(url, "VERIFIED", "original API match")
+    assert await store.pending_candidates() == []
+
+
+@pytest.mark.asyncio
+async def test_corporate_page_discovery_remains_pending_without_fetch(tmp_path):
+    store = Store(tmp_path / "corporate.db")
+    await store.initialize()
+    candidate = Candidate(
+        company="Example", title="Backend Engineer", url="https://careers.example.com/jobs/1"
+    )
+    collector = VerifiedCandidateCollector([candidate], [], store)
+    assert await collector.collect() == []
+    assert (await store.pending_candidates())[0][3] == str(candidate.url)
+
+
+@pytest.mark.asyncio
+async def test_workable_candidate_proposes_board_without_approval(tmp_path):
+    store = Store(tmp_path / "workable.db")
+    await store.initialize()
+    candidate = Candidate(
+        company="Example",
+        title="Backend Engineer",
+        url="https://apply.workable.com/example/j/ABC1234567/",
+    )
+    collector = VerifiedCandidateCollector([candidate], [], store)
+    assert await collector.collect() == []
+    assert (await store.pending_candidates())[0][3] == "https://apply.workable.com/j/ABC1234567"
+    assert await store.pending_board("workable:example") == "example"
+    assert not await store.set_source_enabled("workable:example", True)
+
+
+@pytest.mark.asyncio
+async def test_configured_board_is_not_collected_twice(monkeypatch, tmp_path):
+    store = Store(tmp_path / "unique-board.db")
+    await store.initialize()
+    await store.register_source("greenhouse", "https://docs.greenhouse.io/job-board")
+    await store.register_configured_board(
+        "greenhouse", "example", "https://docs.greenhouse.io/job-board"
+    )
+    bot = GujigiBot(store, {"Example": "example"}, 42, None)
+    from gujigi.bot import DESTINATIONS
+
+    bot.channels_by_name = {name: object() for name in DESTINATIONS.values()}
+    bot.channels_by_name["즐겨찾기"] = object()
+    captured = []
+
+    async def collect_once(_store, collectors):
+        captured.extend(collectors)
+        return Summary()
+
+    async def deliver_pending(*_args):
+        return 0, 0
+
+    monkeypatch.setattr("gujigi.bot.collect_once", collect_once)
+    monkeypatch.setattr("gujigi.bot.deliver_pending", deliver_pending)
+    try:
+        await bot._collect_locked(None)
+    finally:
+        await bot.close()
+    assert len(captured) == 1
+
+
+@pytest.mark.asyncio
+async def test_source_statistics_survive_reopen(tmp_path):
+    path = tmp_path / "metrics.db"
+    store = Store(path)
+    await store.initialize()
+    await store.record_source_statistics(
+        {"lever:example": {"discovered": 3, "verified": 2, "eligible": 1}}
+    )
+    reopened = Store(path)
+    await reopened.initialize()
+    assert (await reopened.source_statistics())[0] == ("lever:example", 3, 2, 1, 0, 0)
+
+
+@pytest.mark.asyncio
+async def test_backfill_progress_is_durable(tmp_path):
+    path = tmp_path / "backfill.db"
+    store = Store(path)
+    await store.initialize()
+    assert not await store.backfill_done("lever:example")
+    await store.mark_backfill_done("lever:example", '{"created": 2}')
+    reopened = Store(path)
+    await reopened.initialize()
+    assert await reopened.backfill_done("lever:example")

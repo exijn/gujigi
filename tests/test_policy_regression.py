@@ -32,6 +32,9 @@ def test_korean_career_and_education_policy():
     assert eligible(posting(education_text="\ub300\uc878 \uc6b0\ub300"))[0]
     assert not eligible(posting(education_text="\ub300\uc878 \ud544\uc218"))[0]
     assert not eligible(posting(education_text="\uc804\ubb38\ub300 \uc774\uc0c1"))[0]
+    assert not eligible(posting(education_text="Bachelor's degree"))[0]
+    assert not eligible(posting(title="Game Security Engineer (5년 이상)"))[0]
+    assert not eligible(posting(title="Backend Engineer (3+ years)"))[0]
 
 
 def test_employment_scope():
@@ -61,6 +64,15 @@ def test_preferred_experience_does_not_become_mandatory():
     assert mandatory_degree("Engineering degree preferred") is None
     assert mandatory_degree("\uacf5\ud559 \ud559\uc704 \uc6b0\ub300") is None
     assert mandatory_degree("Engineering degree, preferred in Computer Science")
+    assert mandatory_degree(
+        "Requirements Basic Qualifications 0–5 years. Bachelor's degree in Computer Science."
+    )
+    assert (
+        mandatory_degree(
+            "Requirements Basic Qualifications Bachelor's degree in Computer Science preferred."
+        )
+        is None
+    )
 
 
 def test_category_uses_role_not_generic_description():

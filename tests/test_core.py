@@ -54,7 +54,7 @@ async def test_store(tmp_path):
             "SELECT version FROM schema_migrations ORDER BY version"
         )
         columns = await db.execute_fetchall("PRAGMA table_info(sources)")
-        assert versions == [(1,), (2,), (3,), (4,), (5,)]
+        assert versions == [(1,), (2,), (3,), (4,), (5,), (6,), (7,), (8,)]
         assert {column[1] for column in columns} >= {
             "verified_at",
             "rate_limit_seconds",
@@ -592,7 +592,16 @@ async def test_discord_command_registration_and_source_policy(tmp_path):
     try:
         await bot.setup_hook()
         names = {command.name for command in bot.tree.get_commands()}
-        assert names == {"collect", "status", "stats", "help", "keywords", "sources", "settings"}
+        assert names == {
+            "collect",
+            "status",
+            "stats",
+            "help",
+            "keywords",
+            "sources",
+            "settings",
+            "candidates",
+        }
         assert not await store.set_source_enabled("unknown", True)
         assert await store.set_source_enabled("greenhouse", True)
         assert not await store.set_source_enabled("ashby", True)

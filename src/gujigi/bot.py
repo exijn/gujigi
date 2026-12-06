@@ -9,10 +9,10 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
-from .ai_candidates import VerifiedCandidateCollector
+from .ai_candidates import VerifiedCandidateCollector, board_identity, candidate_url
 from .channels import ChannelRef, resolve_channels
 from .collection import collect_once
-from .collectors import GreenhouseCollector, LeverCollector
+from .collectors import GreenhouseCollector, LeverCollector, WorkableCollector
 from .config import Settings, board_map
 from .database import Store
 from .delivery import deliver_pending
@@ -35,6 +35,18 @@ DESTINATIONS = {
 }
 
 
+def collector_source_ids(collectors) -> set[str]:
+    identifiers = set()
+    for collector in collectors:
+        if isinstance(collector, GreenhouseCollector):
+            identifiers.update(f"greenhouse:{token}" for token in collector.boards.values())
+        elif isinstance(collector, LeverCollector):
+            identifiers.update(f"lever:{token}" for token in collector.sites.values())
+        elif isinstance(collector, WorkableCollector):
+            identifiers.update(f"workable:{token}" for token in collector.accounts.values())
+    return identifiers
+
+
 class GujigiBot(commands.Bot):
     def __init__(
         self,
@@ -45,6 +57,7 @@ class GujigiBot(commands.Bot):
         lever_sites: dict[str, str] | None = None,
         codex_spool: Path | None = None,
         default_collection_time: str = "07:00",
+        workable_accounts: dict[str, str] | None = None,
     ):
         super().__init__(
             command_prefix=commands.when_mentioned,
@@ -54,6 +67,7 @@ class GujigiBot(commands.Bot):
         self.store = store
         self.boards = boards
         self.lever_sites = lever_sites or {}
+        self.workable_accounts = workable_accounts or {}
         self.codex_spool = codex_spool
         self.default_collection_time = default_collection_time
         self.owner_id = owner_id
@@ -90,6 +104,7 @@ class GujigiBot(commands.Bot):
             ("전송 대기", "pending"),
             ("즐겨찾기", "favorites"),
             ("실행 기록", "runs"),
+            ("검증 대기 후보", "candidate_pending"),
         ):
             embed.add_field(name=label, value=f"{stats[key]}건", inline=True)
         await interaction.response.send_message(embed=embed, ephemeral=True)
@@ -157,6 +172,20 @@ class GujigiBot(commands.Bot):
             ephemeral=True,
         )
 
+    async def sources_stats(self, interaction: discord.Interaction):
+        if not await self.management_allowed(interaction):
+            return
+        rows = await self.store.source_statistics()
+        lines = [
+            f"{safe(name, 70)}: 발견 {discovered} · 확인 {verified} · 적격 {eligible} · "
+            f"제외 {rejected} · 무효 {invalid}"
+            for name, discovered, verified, eligible, rejected, invalid in rows
+        ]
+        await interaction.response.send_message(
+            embed=notice_embed("수집원별 누적 통계", "\n".join(lines)[:3500] or "통계가 없습니다."),
+            ephemeral=True,
+        )
+
     async def sources_enable(self, interaction: discord.Interaction, name: str):
         if not await self.management_allowed(interaction):
             return
@@ -174,6 +203,79 @@ class GujigiBot(commands.Bot):
         await self.store.set_source_enabled(name, False)
         await interaction.response.send_message(
             "\ube44\ud65c\uc131\ud654\ud588\uc2b5\ub2c8\ub2e4.", ephemeral=True
+        )
+
+    async def sources_approve(self, interaction: discord.Interaction, name: str, evidence_url: str):
+        if not await self.management_allowed(interaction):
+            return
+        docs = {
+            "greenhouse": "https://docs.greenhouse.io/job-board",
+            "lever": "https://github.com/lever/postings-api",
+            "workable": "https://help.workable.com/hc/en-us/articles/4903195036183-Troubleshooting-API-issues",
+        }
+        kind = name.split(":", 1)[0]
+        if evidence_url != docs.get(kind):
+            await interaction.response.send_message("검증 근거 URL이 필요합니다.", ephemeral=True)
+            return
+        token = await self.store.pending_board(name)
+        if token is None:
+            await interaction.response.send_message(
+                "승인 대기 중인 게시판이 없습니다.", ephemeral=True
+            )
+            return
+        collector = (
+            GreenhouseCollector({token: token})
+            if kind == "greenhouse"
+            else LeverCollector({token: token})
+            if kind == "lever"
+            else WorkableCollector({token: token})
+        )
+        try:
+            postings = await asyncio.wait_for(collector.collect(), timeout=30)
+        except (OSError, ValueError, TimeoutError):
+            postings = []
+        if collector.errors or not postings:
+            await interaction.response.send_message(
+                "원문 API의 국내 공고를 확인하지 못했습니다.", ephemeral=True
+            )
+            return
+        approved = await self.store.approve_board(name, evidence_url)
+        await interaction.response.send_message(
+            "게시판을 승인했습니다. /sources enable로 활성화하세요."
+            if approved
+            else "승인 대기 중인 게시판을 찾지 못했습니다.",
+            ephemeral=True,
+        )
+
+    async def candidates_list(self, interaction: discord.Interaction):
+        if not await self.management_allowed(interaction):
+            return
+        rows = await self.store.pending_candidates(10)
+        lines = [
+            f"{id}: {safe(company, 60)} · {safe(title, 90)} · {safe(url, 150)}"
+            for id, company, title, url, _, _ in rows
+        ]
+        await interaction.response.send_message(
+            embed=notice_embed(
+                "검증 대기 후보", "\n".join(lines)[:3500] or "대기 후보가 없습니다."
+            ),
+            ephemeral=True,
+        )
+
+    async def candidates_reject(
+        self, interaction: discord.Interaction, candidate_id: int, reason: str
+    ):
+        if not await self.management_allowed(interaction):
+            return
+        if candidate_id <= 0 or not 1 <= len(reason.strip()) <= 300:
+            await interaction.response.send_message(
+                "후보 번호와 사유를 확인하세요.", ephemeral=True
+            )
+            return
+        changed = await self.store.reject_candidate(candidate_id, reason.strip())
+        await interaction.response.send_message(
+            "후보를 제외했습니다." if changed else "대기 중인 후보를 찾지 못했습니다.",
+            ephemeral=True,
         )
 
     async def settings_show(self, interaction: discord.Interaction):
@@ -221,11 +323,35 @@ class GujigiBot(commands.Bot):
             "lever", "https://github.com/lever/postings-api", enabled=bool(self.lever_sites)
         )
         await self.store.register_source(
+            "workable",
+            "https://help.workable.com/hc/en-us/articles/4903195036183-Troubleshooting-API-issues",
+            enabled=bool(self.workable_accounts),
+        )
+        for kind, configured, evidence in (
+            ("greenhouse", self.boards, "https://docs.greenhouse.io/job-board"),
+            ("lever", self.lever_sites, "https://github.com/lever/postings-api"),
+            (
+                "workable",
+                self.workable_accounts,
+                "https://help.workable.com/hc/en-us/articles/4903195036183-Troubleshooting-API-issues",
+            ),
+        ):
+            for token in configured.values():
+                await self.store.register_configured_board(kind, token, evidence)
+        await self.store.register_source(
             "ashby",
             "https://developers.ashbyhq.com/docs/public-job-posting-api",
             policy_status="POLICY_UNCONFIRMED",
             enabled=False,
         )
+        for name, evidence in (
+            ("ninehire", "https://guide.ninehire.com/ko/articles/14664598-api-%EC%97%B0%EB%8F%99"),
+            ("workday", "https://www.workday.com/"),
+            ("greeting", "https://www.greetinghr.com/"),
+        ):
+            await self.store.register_source(
+                name, evidence, policy_status="POLICY_UNCONFIRMED", enabled=False
+            )
         for job_id, _, message_id in await self.store.sent_messages():
             job = await self.store.job(job_id)
             if job:
@@ -277,6 +403,11 @@ class GujigiBot(commands.Bot):
         )
         sources.add_command(
             app_commands.Command(
+                name="stats", description="수집원별 누적 통계", callback=self.sources_stats
+            )
+        )
+        sources.add_command(
+            app_commands.Command(
                 name="enable", description="검증된 수집원 활성화", callback=self.sources_enable
             )
         )
@@ -285,7 +416,24 @@ class GujigiBot(commands.Bot):
                 name="disable", description="수집원 비활성화", callback=self.sources_disable
             )
         )
+        sources.add_command(
+            app_commands.Command(
+                name="approve", description="게시판 근거 승인", callback=self.sources_approve
+            )
+        )
         self.tree.add_command(sources)
+        candidates = app_commands.Group(name="candidates", description="검증 대기 후보")
+        candidates.add_command(
+            app_commands.Command(
+                name="list", description="검증 대기 후보 목록", callback=self.candidates_list
+            )
+        )
+        candidates.add_command(
+            app_commands.Command(
+                name="reject", description="검증 대기 후보 제외", callback=self.candidates_reject
+            )
+        )
+        self.tree.add_command(candidates)
         settings = app_commands.Group(name="settings", description="설정 관리")
         settings.add_command(
             app_commands.Command(name="show", description="설정 확인", callback=self.settings_show)
@@ -460,7 +608,7 @@ class GujigiBot(commands.Bot):
         if self.run_lock.locked():
             await interaction.followup.send("수집이 이미 실행 중입니다.", ephemeral=True)
             return
-        if source and source not in {"greenhouse", "lever"}:
+        if source and source not in {"greenhouse", "lever", "workable"}:
             await interaction.followup.send("알 수 없는 수집원입니다.", ephemeral=True)
             return
         summary = await self.collect(source, manual=True)
@@ -504,6 +652,27 @@ class GujigiBot(commands.Bot):
             collectors.append(GreenhouseCollector(self.boards))
         if "lever" in enabled and self.lever_sites and source in (None, "lever"):
             collectors.append(LeverCollector(self.lever_sites))
+        if "workable" in enabled and self.workable_accounts and source in (None, "workable"):
+            collectors.append(WorkableCollector(self.workable_accounts))
+        configured_ids = collector_source_ids(collectors)
+        dynamic = [
+            row for row in await self.store.board_rows() if row[2] and row[0] not in configured_ids
+        ]
+        if source is None and len(dynamic) > 12:
+            start = datetime.now(KST).date().toordinal() % len(dynamic)
+            dynamic = (dynamic + dynamic)[start : start + 12]
+        for name, token, active in dynamic:
+            if not active:
+                continue
+            kind = name.split(":", 1)[0]
+            if source not in (None, kind):
+                continue
+            if kind == "greenhouse":
+                collectors.append(GreenhouseCollector({token: token}))
+            elif kind == "lever":
+                collectors.append(LeverCollector({token: token}))
+            elif kind == "workable":
+                collectors.append(WorkableCollector({token: token}))
         summary = await collect_once(self.store, collectors)
         await self._ai_passes(summary, collectors)
         destinations = {
@@ -519,6 +688,7 @@ class GujigiBot(commands.Bot):
             if job:
                 await self.update_posting_messages(job_id, job)
         _, summary.pending = await self.store.counts()
+        summary.candidate_pending = await self.store.candidate_pending_count()
         self._last_summary = summary
         logger.info(
             "collection finished: discovered=%d eligible=%d created=%d pending=%d failures=%d",
@@ -552,19 +722,21 @@ class GujigiBot(commands.Bot):
             logger.warning("operational Discord notice failed")
 
     async def _ai_passes(self, summary, ordinary_collectors):
+        configured_ids = collector_source_ids(ordinary_collectors)
         if self.codex_spool is None:
             summary.collector_status["codex_baseline"] = "DISABLED"
             summary.collector_status["codex_expanded"] = "DISABLED"
             return
         ordinary_new = summary.created
         ordinary_failed = bool(summary.failures)
+        keywords = [word for _, word in await self.store.keywords()]
         for expanded in (False, True):
             name = "codex_expanded" if expanded else "codex_baseline"
             if expanded and not (ordinary_new < 10 or ordinary_failed):
                 summary.collector_status[name] = "SKIPPED"
                 break
             try:
-                result = await submit(self.codex_spool, expanded=expanded)
+                result = await submit(self.codex_spool, expanded=expanded, keywords=keywords)
             except (OSError, ValueError):
                 summary.collector_status[name] = "FAILED"
                 summary.failures += 1
@@ -578,8 +750,28 @@ class GujigiBot(commands.Bot):
                 approved.append(GreenhouseCollector(self.boards))
             if any(isinstance(item, LeverCollector) for item in ordinary_collectors):
                 approved.append(LeverCollector(self.lever_sites))
+            if any(isinstance(item, WorkableCollector) for item in ordinary_collectors):
+                approved.append(WorkableCollector(self.workable_accounts))
+            requested_boards = set()
+            for item in result.candidates:
+                try:
+                    candidate_url(str(item.url))
+                    identity = board_identity(str(item.url))
+                    if identity:
+                        requested_boards.add(f"{identity[0]}:{identity[1]}")
+                except ValueError:
+                    continue
+            for name, token, active in await self.store.board_rows():
+                if name not in requested_boards or name in configured_ids:
+                    continue
+                if active and name.startswith("greenhouse:"):
+                    approved.append(GreenhouseCollector({token: token}))
+                elif active and name.startswith("lever:"):
+                    approved.append(LeverCollector({token: token}))
+                elif active and name.startswith("workable:"):
+                    approved.append(WorkableCollector({token: token}))
             verified = await collect_once(
-                self.store, [VerifiedCandidateCollector(result.candidates, approved)]
+                self.store, [VerifiedCandidateCollector(result.candidates, approved, self.store)]
             )
             for field in (
                 "discovered",
@@ -594,6 +786,12 @@ class GujigiBot(commands.Bot):
             ):
                 setattr(summary, field, getattr(summary, field) + getattr(verified, field))
             summary.updated_ids.extend(verified.updated_ids)
+            for reason, count in verified.rejection_reasons.items():
+                summary.rejection_reasons[reason] = summary.rejection_reasons.get(reason, 0) + count
+            for source_name, counts in verified.source_metrics.items():
+                target = summary.source_metrics.setdefault(source_name, {})
+                for metric, count in counts.items():
+                    target[metric] = target.get(metric, 0) + count
             summary.collector_status[name] = verified.collector_status.get("codex", result.status)
             summary.pending = verified.pending
 
@@ -820,7 +1018,8 @@ def make_bot():
         raise RuntimeError("Gujigi Discord credentials are missing")
     boards = board_map(settings.greenhouse_boards)
     lever_sites = board_map(settings.lever_sites)
-    if not boards and not lever_sites:
+    workable_accounts = board_map(settings.workable_accounts)
+    if not boards and not lever_sites and not workable_accounts:
         raise RuntimeError("At least one verified recruitment board is required")
     return GujigiBot(
         Store(settings.database_path),
@@ -830,4 +1029,5 @@ def make_bot():
         lever_sites,
         settings.codex_spool if settings.codex_enabled else None,
         settings.collection_time,
+        workable_accounts,
     )

@@ -1,3 +1,4 @@
+import re
 import sqlite3
 from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime
@@ -132,6 +133,59 @@ class Store:
                         "ALTER TABLE collection_runs ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0"
                     )
                     await db.execute("INSERT INTO schema_migrations(version) VALUES(5)")
+                    await db.commit()
+                except Exception:
+                    await db.rollback()
+                    raise
+            versions = await db.execute_fetchall("SELECT MAX(version) FROM schema_migrations")
+            if versions[0][0] < 6:
+                await db.execute("BEGIN IMMEDIATE")
+                try:
+                    await db.execute("ALTER TABLE sources ADD COLUMN board_token TEXT")
+                    await db.execute(
+                        "ALTER TABLE sources ADD COLUMN verification_status TEXT NOT NULL DEFAULT 'UNVERIFIED'"
+                    )
+                    await db.execute(
+                        "ALTER TABLE sources ADD COLUMN discovered_count INTEGER NOT NULL DEFAULT 0"
+                    )
+                    await db.execute(
+                        "ALTER TABLE sources ADD COLUMN verified_count INTEGER NOT NULL DEFAULT 0"
+                    )
+                    await db.execute(
+                        "ALTER TABLE sources ADD COLUMN eligible_count INTEGER NOT NULL DEFAULT 0"
+                    )
+                    await db.execute(
+                        "CREATE TABLE candidate_queue(id INTEGER PRIMARY KEY, url TEXT NOT NULL UNIQUE, company TEXT NOT NULL, title TEXT NOT NULL, source_name TEXT, status TEXT NOT NULL DEFAULT 'PENDING', reason TEXT, discovered_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, checked_at TEXT)"
+                    )
+                    await db.execute("INSERT INTO schema_migrations(version) VALUES(6)")
+                    await db.commit()
+                except Exception:
+                    await db.rollback()
+                    raise
+            versions = await db.execute_fetchall("SELECT MAX(version) FROM schema_migrations")
+            if versions[0][0] < 7:
+                await db.execute("BEGIN IMMEDIATE")
+                try:
+                    await db.execute(
+                        "CREATE TABLE source_statistics("
+                        "source TEXT PRIMARY KEY, discovered INTEGER NOT NULL DEFAULT 0,"
+                        "verified INTEGER NOT NULL DEFAULT 0, eligible INTEGER NOT NULL DEFAULT 0,"
+                        "rejected INTEGER NOT NULL DEFAULT 0, invalid INTEGER NOT NULL DEFAULT 0)"
+                    )
+                    await db.execute("INSERT INTO schema_migrations(version) VALUES(7)")
+                    await db.commit()
+                except Exception:
+                    await db.rollback()
+                    raise
+            versions = await db.execute_fetchall("SELECT MAX(version) FROM schema_migrations")
+            if versions[0][0] < 8:
+                await db.execute("BEGIN IMMEDIATE")
+                try:
+                    await db.execute(
+                        "CREATE TABLE backfill_progress("
+                        "source TEXT PRIMARY KEY, completed_at TEXT, details TEXT NOT NULL DEFAULT '{}')"
+                    )
+                    await db.execute("INSERT INTO schema_migrations(version) VALUES(8)")
                     await db.commit()
                 except Exception:
                     await db.rollback()
@@ -288,6 +342,7 @@ class Store:
             "pending": "SELECT COUNT(*) FROM job_messages WHERE state!='SENT'",
             "favorites": "SELECT COUNT(*) FROM favorites",
             "runs": "SELECT COUNT(*) FROM collection_runs",
+            "candidate_pending": "SELECT COUNT(*) FROM candidate_queue WHERE status='PENDING'",
         }
         async with self.connect() as db:
             return {
@@ -520,15 +575,165 @@ class Store:
                 "SELECT name,policy_status,enabled FROM sources ORDER BY name"
             )
 
+    async def queue_candidate(self, url: str, company: str, title: str, source_name: str | None):
+        async with self.connect() as db:
+            await db.execute(
+                "INSERT OR IGNORE INTO candidate_queue(url,company,title,source_name) VALUES(?,?,?,?)",
+                (url, company[:160], title[:200], source_name),
+            )
+            await db.commit()
+
+    async def pending_candidates(self, limit: int = 30):
+        async with self.connect() as db:
+            return await db.execute_fetchall(
+                "SELECT id,company,title,url,source_name,reason FROM candidate_queue "
+                "WHERE status='PENDING' ORDER BY id LIMIT ?",
+                (limit,),
+            )
+
+    async def candidate_pending_count(self) -> int:
+        async with self.connect() as db:
+            return (
+                await db.execute_fetchall(
+                    "SELECT COUNT(*) FROM candidate_queue WHERE status='PENDING'"
+                )
+            )[0][0]
+
+    async def reject_candidate(self, candidate_id: int, reason: str) -> bool:
+        async with self.connect() as db:
+            cursor = await db.execute(
+                "UPDATE candidate_queue SET status='REJECTED',reason=?,"
+                "checked_at=CURRENT_TIMESTAMP WHERE id=? AND status='PENDING'",
+                (reason[:300], candidate_id),
+            )
+            await db.commit()
+            return cursor.rowcount == 1
+
+    async def set_candidate_status(self, url: str, status: str, reason: str = ""):
+        if status not in {"PENDING", "VERIFIED", "REJECTED"}:
+            raise ValueError("invalid candidate status")
+        async with self.connect() as db:
+            await db.execute(
+                "UPDATE candidate_queue SET status=?,reason=?,checked_at=CURRENT_TIMESTAMP WHERE url=?",
+                (status, reason[:300], url),
+            )
+            await db.commit()
+
+    async def verify_queued_url(self, url: str):
+        async with self.connect() as db:
+            await db.execute(
+                "UPDATE candidate_queue SET status='VERIFIED',reason='original API match',"
+                "checked_at=CURRENT_TIMESTAMP WHERE url=? AND status='PENDING'",
+                (url,),
+            )
+            await db.commit()
+
+    async def record_source_statistics(self, metrics: dict[str, dict[str, int]]):
+        async with self.connect() as db:
+            await db.execute("BEGIN IMMEDIATE")
+            for source, counts in metrics.items():
+                await db.execute(
+                    "INSERT INTO source_statistics(source,discovered,verified,eligible,rejected,invalid) "
+                    "VALUES(?,?,?,?,?,?) ON CONFLICT(source) DO UPDATE SET "
+                    "discovered=discovered+excluded.discovered,"
+                    "verified=verified+excluded.verified,eligible=eligible+excluded.eligible,"
+                    "rejected=rejected+excluded.rejected,invalid=invalid+excluded.invalid",
+                    (
+                        source,
+                        *(
+                            counts.get(key, 0)
+                            for key in ("discovered", "verified", "eligible", "rejected", "invalid")
+                        ),
+                    ),
+                )
+            await db.commit()
+
+    async def source_statistics(self):
+        async with self.connect() as db:
+            return await db.execute_fetchall(
+                "SELECT source,discovered,verified,eligible,rejected,invalid "
+                "FROM source_statistics ORDER BY discovered DESC LIMIT 30"
+            )
+
+    async def backfill_done(self, source: str) -> bool:
+        async with self.connect() as db:
+            rows = await db.execute_fetchall(
+                "SELECT 1 FROM backfill_progress WHERE source=? AND completed_at IS NOT NULL",
+                (source,),
+            )
+            return bool(rows)
+
+    async def mark_backfill_done(self, source: str, details: str):
+        async with self.connect() as db:
+            await db.execute(
+                "INSERT INTO backfill_progress(source,completed_at,details) "
+                "VALUES(?,CURRENT_TIMESTAMP,?) ON CONFLICT(source) DO UPDATE SET "
+                "completed_at=excluded.completed_at,details=excluded.details",
+                (source, details),
+            )
+            await db.commit()
+
+    async def propose_board(self, name: str, token: str, evidence_url: str):
+        if name not in {"greenhouse", "lever", "workable"}:
+            raise ValueError("unsupported board")
+        async with self.connect() as db:
+            await db.execute(
+                "INSERT OR IGNORE INTO sources(name,policy_status,evidence_url,enabled,board_token,verification_status) "
+                "VALUES(?, 'DOCUMENTED_PUBLIC_API', ?, 0, ?, 'PENDING')",
+                (f"{name}:{token}", evidence_url, token),
+            )
+            await db.commit()
+
+    async def board_rows(self):
+        async with self.connect() as db:
+            return await db.execute_fetchall(
+                "SELECT name,board_token,enabled FROM sources WHERE board_token IS NOT NULL "
+                "AND policy_status='DOCUMENTED_PUBLIC_API' AND verification_status='VERIFIED'"
+            )
+
+    async def pending_board(self, name: str):
+        async with self.connect() as db:
+            rows = await db.execute_fetchall(
+                "SELECT board_token FROM sources WHERE name=? AND verification_status='PENDING' "
+                "AND board_token IS NOT NULL",
+                (name,),
+            )
+            return rows[0][0] if rows else None
+
+    async def approve_board(self, name: str, evidence_url: str) -> bool:
+        async with self.connect() as db:
+            cursor = await db.execute(
+                "UPDATE sources SET verification_status='VERIFIED',evidence_url=?,"
+                "verified_at=CURRENT_TIMESTAMP WHERE name=? AND board_token IS NOT NULL "
+                "AND policy_status='DOCUMENTED_PUBLIC_API' AND verification_status='PENDING'",
+                (evidence_url, name),
+            )
+            await db.commit()
+            return cursor.rowcount == 1
+
     async def source_deliverable(self, source: str) -> bool:
-        name = source.split(":", 1)[0]
         async with self.connect() as db:
             rows = await db.execute_fetchall(
                 "SELECT 1 FROM sources WHERE name=? "
-                "AND policy_status='DOCUMENTED_PUBLIC_API' AND enabled=1",
-                (name,),
+                "AND policy_status='DOCUMENTED_PUBLIC_API' AND enabled=1 "
+                "AND board_token IS NOT NULL AND verification_status='VERIFIED' LIMIT 1",
+                (source,),
             )
             return bool(rows)
+
+    async def register_configured_board(self, kind: str, token: str, evidence_url: str):
+        if kind not in {"greenhouse", "lever", "workable"} or not re.fullmatch(
+            r"[A-Za-z0-9-]{1,80}", token
+        ):
+            raise ValueError("invalid configured board")
+        async with self.connect() as db:
+            await db.execute(
+                "INSERT OR IGNORE INTO sources(name,policy_status,evidence_url,enabled,"
+                "board_token,verification_status,verified_at,rate_limit_seconds) "
+                "VALUES(?,'DOCUMENTED_PUBLIC_API',?,1,?,'VERIFIED',CURRENT_TIMESTAMP,1.0)",
+                (f"{kind}:{token}", evidence_url, token),
+            )
+            await db.commit()
 
     async def register_source(
         self,
@@ -557,7 +762,8 @@ class Store:
         async with self.connect() as db:
             cursor = await db.execute(
                 "UPDATE sources SET enabled=? WHERE name=? "
-                "AND policy_status='DOCUMENTED_PUBLIC_API'",
+                "AND policy_status='DOCUMENTED_PUBLIC_API' "
+                "AND (board_token IS NULL OR verification_status='VERIFIED')",
                 (int(enabled), name),
             )
             await db.commit()

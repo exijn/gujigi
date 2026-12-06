@@ -52,7 +52,13 @@ async def bounded_output(process, limit: int = 512_000) -> bytes:
     return bytes(chunks)
 
 
-async def discover(auth_directory: Path, *, expanded: bool = False, timeout: int = 120):
+async def discover(
+    auth_directory: Path,
+    *,
+    expanded: bool = False,
+    keywords: list[str] | None = None,
+    timeout: int = 120,
+):
     auth_directory = auth_directory.resolve()
     if not auth_directory.is_dir() or not (auth_directory / "auth.json").is_file():
         return "UNAVAILABLE", []
@@ -71,6 +77,11 @@ async def discover(auth_directory: Path, *, expanded: bool = False, timeout: int
         )
         if expanded:
             prompt += " Include DevOps, platform engineering and IT product management."
+        if keywords:
+            selected = [word[:80] for word in keywords[:30] if word.strip()]
+            prompt += " Also search for these owner-selected role terms: " + json.dumps(
+                selected, ensure_ascii=False
+            )
         environment = {
             "CODEX_HOME": str(auth_directory),
             "PATH": os.environ.get("PATH", ""),
