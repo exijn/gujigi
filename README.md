@@ -22,7 +22,7 @@ uv run gujigi collect --database data/local.db --board GitLab=gitlab
 
 기존 서버에 OVERVIEW 카테고리의 수집-요약·즐겨찾기, JOB LISTINGS 카테고리의 백엔드·주니어-개발·데브옵스·pm-기획·기타-개발, SYSTEM 카테고리의 봇-관리·수집-로그 채널이 있어야 합니다. 카테고리 이름의 이모지 접두사를 허용합니다. 채널은 이름과 카테고리로 자동 확인하며 잘못되거나 중복되면 시작하지 않습니다.
 
-관리 명령은 봇-관리 채널의 소유자만 사용할 수 있습니다. `/collect`, `/status`, `/stats`, `/keywords list|add|remove`, `/sources list|enable|disable`, `/settings show|time`, `/help`를 등록합니다.
+관리 명령은 봇-관리 채널의 소유자만 사용할 수 있습니다. `/collect`, `/status`, `/stats`, `/keywords list|add|remove`, `/sources list|approve|enable|disable|label|stats`, `/candidates list|reject`, `/settings show|time`, `/help`를 등록합니다.
 
 ## 운영
 

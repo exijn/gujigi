@@ -100,22 +100,21 @@ async def run(argv=None):
             ("lever", lever_sites),
             ("workable", workable_accounts),
         ):
-            for token in configured.values():
-                await store.register_configured_board(kind, token, POLICY_DOCS[kind])
+            for company, token in configured.items():
+                await store.register_configured_board(kind, token, POLICY_DOCS[kind], company)
         plans = []
+        board_labels = await store.board_labels()
         for name, token, enabled in await store.board_rows():
             if not enabled or name.split(":", 1)[0] not in enabled_kinds:
                 continue
             if name.startswith("greenhouse:"):
-                company = next((key for key, value in boards.items() if value == token), token)
+                company = board_labels.get(name, token)
                 plans.append((name, GreenhouseCollector({company: token})))
             elif name.startswith("lever:"):
-                company = next((key for key, value in lever_sites.items() if value == token), token)
+                company = board_labels.get(name, token)
                 plans.append((name, LeverCollector({company: token})))
             elif name.startswith("workable:"):
-                company = next(
-                    (key for key, value in workable_accounts.items() if value == token), token
-                )
+                company = board_labels.get(name, token)
                 plans.append((name, WorkableCollector({company: token})))
         results = {}
         for name, collector in dict(plans).items():

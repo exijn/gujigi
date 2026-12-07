@@ -196,6 +196,16 @@ class Store:
                 except Exception:
                     await db.rollback()
                     raise
+            versions = await db.execute_fetchall("SELECT MAX(version) FROM schema_migrations")
+            if versions[0][0] < 9:
+                await db.execute("BEGIN IMMEDIATE")
+                try:
+                    await db.execute("ALTER TABLE sources ADD COLUMN display_name TEXT")
+                    await db.execute("INSERT INTO schema_migrations(version) VALUES(9)")
+                    await db.commit()
+                except Exception:
+                    await db.rollback()
+                    raise
 
     async def save(self, job: Job) -> tuple[int, bool]:
         if not job.original_verified or job.verified_at is None:
@@ -706,6 +716,27 @@ class Store:
                 "ORDER BY name"
             )
 
+    async def board_labels(self) -> dict[str, str]:
+        async with self.connect() as db:
+            rows = await db.execute_fetchall(
+                "SELECT name,COALESCE(display_name,board_token) FROM sources "
+                "WHERE board_token IS NOT NULL AND verification_status='VERIFIED'"
+            )
+            return dict(rows)
+
+    async def set_board_display_name(self, name: str, display_name: str) -> bool:
+        display_name = display_name.strip()
+        if not 1 <= len(display_name) <= 100 or any(ord(char) < 32 for char in display_name):
+            raise ValueError("invalid display name")
+        async with self.connect() as db:
+            cursor = await db.execute(
+                "UPDATE sources SET display_name=? WHERE name=? AND board_token IS NOT NULL "
+                "AND verification_status='VERIFIED'",
+                (display_name, name),
+            )
+            await db.commit()
+            return cursor.rowcount == 1
+
     async def pending_board(self, name: str):
         async with self.connect() as db:
             rows = await db.execute_fetchall(
@@ -739,18 +770,26 @@ class Store:
             )
             return bool(rows)
 
-    async def register_configured_board(self, kind: str, token: str, evidence_url: str):
+    async def register_configured_board(
+        self, kind: str, token: str, evidence_url: str, display_name: str | None = None
+    ):
         if kind not in {"greenhouse", "lever", "workable"} or not re.fullmatch(
             r"[A-Za-z0-9-]{1,80}", token
         ):
             raise ValueError("invalid configured board")
+        display_name = (display_name or "").strip()[:100] or None
         async with self.connect() as db:
             await db.execute(
                 "INSERT OR IGNORE INTO sources(name,policy_status,evidence_url,enabled,"
-                "board_token,verification_status,verified_at,rate_limit_seconds) "
-                "VALUES(?,'DOCUMENTED_PUBLIC_API',?,1,?,'VERIFIED',CURRENT_TIMESTAMP,1.0)",
-                (f"{kind}:{token}", evidence_url, token),
+                "board_token,verification_status,verified_at,rate_limit_seconds,display_name) "
+                "VALUES(?,'DOCUMENTED_PUBLIC_API',?,1,?,'VERIFIED',CURRENT_TIMESTAMP,1.0,?)",
+                (f"{kind}:{token}", evidence_url, token, display_name),
             )
+            if display_name:
+                await db.execute(
+                    "UPDATE sources SET display_name=? WHERE name=? AND display_name IS NULL",
+                    (display_name, f"{kind}:{token}"),
+                )
             await db.commit()
 
     async def register_source(

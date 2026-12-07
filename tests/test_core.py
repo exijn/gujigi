@@ -54,7 +54,7 @@ async def test_store(tmp_path):
             "SELECT version FROM schema_migrations ORDER BY version"
         )
         columns = await db.execute_fetchall("PRAGMA table_info(sources)")
-        assert versions == [(1,), (2,), (3,), (4,), (5,), (6,), (7,), (8,)]
+        assert versions == [(1,), (2,), (3,), (4,), (5,), (6,), (7,), (8,), (9,)]
         assert {column[1] for column in columns} >= {
             "verified_at",
             "rate_limit_seconds",

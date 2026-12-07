@@ -161,8 +161,9 @@ class GujigiBot(commands.Bot):
         if not await self.management_allowed(interaction):
             return
         rows = await self.store.source_details()
+        board_labels = await self.store.board_labels()
         lines = [
-            f"{SOURCE_LABELS.get(name, safe(name, 80))}: "
+            f"{SOURCE_LABELS.get(name, safe(board_labels.get(name, name), 80))}: "
             f"{'활성' if enabled else '비활성'} · "
             f"{'공개 API' if policy == 'DOCUMENTED_PUBLIC_API' else '정책 미확인'} · "
             f"{safe(verification, 24)} · 근거 {safe(evidence, 120)}"
@@ -204,6 +205,18 @@ class GujigiBot(commands.Bot):
         await self.store.set_source_enabled(name, False)
         await interaction.response.send_message(
             "\ube44\ud65c\uc131\ud654\ud588\uc2b5\ub2c8\ub2e4.", ephemeral=True
+        )
+
+    async def sources_label(self, interaction: discord.Interaction, name: str, company: str):
+        if not await self.management_allowed(interaction):
+            return
+        try:
+            changed = await self.store.set_board_display_name(name, company)
+        except ValueError:
+            changed = False
+        await interaction.response.send_message(
+            "회사 표시명을 저장했습니다." if changed else "검증된 게시판과 회사명을 확인하세요.",
+            ephemeral=True,
         )
 
     async def sources_approve(self, interaction: discord.Interaction, name: str, evidence_url: str):
@@ -332,8 +345,8 @@ class GujigiBot(commands.Bot):
                 "https://help.workable.com/hc/en-us/articles/4903195036183-Troubleshooting-API-issues",
             ),
         ):
-            for token in configured.values():
-                await self.store.register_configured_board(kind, token, evidence)
+            for company, token in configured.items():
+                await self.store.register_configured_board(kind, token, evidence, company)
         await self.store.register_source(
             "ashby",
             "https://developers.ashbyhq.com/docs/public-job-posting-api",
@@ -415,6 +428,11 @@ class GujigiBot(commands.Bot):
         sources.add_command(
             app_commands.Command(
                 name="approve", description="게시판 근거 승인", callback=self.sources_approve
+            )
+        )
+        sources.add_command(
+            app_commands.Command(
+                name="label", description="게시판 회사 표시명", callback=self.sources_label
             )
         )
         self.tree.add_command(sources)
@@ -671,6 +689,7 @@ class GujigiBot(commands.Bot):
             if accounts:
                 collectors.append(WorkableCollector(accounts))
         configured_ids = collector_source_ids(collectors)
+        board_labels = await self.store.board_labels()
         dynamic = [
             row
             for row in board_rows
@@ -685,12 +704,13 @@ class GujigiBot(commands.Bot):
             kind = name.split(":", 1)[0]
             if source not in (None, kind):
                 continue
+            company = board_labels.get(name, token)
             if kind == "greenhouse":
-                collectors.append(GreenhouseCollector({token: token}))
+                collectors.append(GreenhouseCollector({company: token}))
             elif kind == "lever":
-                collectors.append(LeverCollector({token: token}))
+                collectors.append(LeverCollector({company: token}))
             elif kind == "workable":
-                collectors.append(WorkableCollector({token: token}))
+                collectors.append(WorkableCollector({company: token}))
         summary = await collect_once(self.store, collectors)
         await self._ai_passes(summary, collectors)
         destinations = {
@@ -742,6 +762,7 @@ class GujigiBot(commands.Bot):
     async def _ai_passes(self, summary, ordinary_collectors):
         configured_ids = collector_source_ids(ordinary_collectors)
         enabled = {name for name, _, active in await self.store.source_rows() if active}
+        board_labels = await self.store.board_labels()
         if self.codex_spool is None:
             summary.collector_status["codex_baseline"] = "DISABLED"
             summary.collector_status["codex_expanded"] = "DISABLED"
@@ -786,11 +807,11 @@ class GujigiBot(commands.Bot):
                 ):
                     continue
                 if active and name.startswith("greenhouse:"):
-                    approved.append(GreenhouseCollector({token: token}))
+                    approved.append(GreenhouseCollector({board_labels.get(name, token): token}))
                 elif active and name.startswith("lever:"):
-                    approved.append(LeverCollector({token: token}))
+                    approved.append(LeverCollector({board_labels.get(name, token): token}))
                 elif active and name.startswith("workable:"):
-                    approved.append(WorkableCollector({token: token}))
+                    approved.append(WorkableCollector({board_labels.get(name, token): token}))
             verified = await collect_once(
                 self.store, [VerifiedCandidateCollector(result.candidates, approved, self.store)]
             )

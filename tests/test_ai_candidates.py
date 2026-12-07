@@ -318,6 +318,38 @@ async def test_disabled_configured_board_is_skipped_by_daily_collection(monkeypa
 
 
 @pytest.mark.asyncio
+async def test_dynamic_board_uses_persistent_company_name(monkeypatch, tmp_path):
+    store = Store(tmp_path / "dynamic-name.db")
+    await store.initialize()
+    await store.register_source("lever", "https://github.com/lever/postings-api")
+    await store.register_configured_board(
+        "lever", "gausslabs", "https://github.com/lever/postings-api", "Gauss Labs"
+    )
+    bot = GujigiBot(store, {}, 42, None)
+    from gujigi.bot import DESTINATIONS
+
+    bot.channels_by_name = {name: object() for name in DESTINATIONS.values()}
+    bot.channels_by_name["즐겨찾기"] = object()
+    captured = []
+
+    async def fake_collect_once(_store, collectors):
+        captured.extend(collectors)
+        return Summary()
+
+    async def fake_deliver_pending(*_args):
+        return 0, 0
+
+    monkeypatch.setattr("gujigi.bot.collect_once", fake_collect_once)
+    monkeypatch.setattr("gujigi.bot.deliver_pending", fake_deliver_pending)
+    try:
+        await bot._collect_locked(None)
+    finally:
+        await bot.close()
+    assert len(captured) == 1
+    assert captured[0].sites == {"Gauss Labs": "gausslabs"}
+
+
+@pytest.mark.asyncio
 async def test_disabled_source_kind_is_skipped_by_backfill(monkeypatch, tmp_path):
     from gujigi.main import run
 
@@ -382,6 +414,25 @@ async def test_source_statistics_survive_reopen(tmp_path):
     reopened = Store(path)
     await reopened.initialize()
     assert (await reopened.source_statistics())[0] == ("lever:example", 3, 2, 1, 0, 0)
+
+
+@pytest.mark.asyncio
+async def test_board_display_name_survives_reopen_and_requires_verified_board(tmp_path):
+    path = tmp_path / "board-name.db"
+    store = Store(path)
+    await store.initialize()
+    await store.propose_board("lever", "pending")
+    assert not await store.set_board_display_name("lever:pending", "Unverified")
+    await store.register_configured_board(
+        "lever", "gausslabs", "https://github.com/lever/postings-api", "Gauss Labs"
+    )
+    assert (await store.board_labels())["lever:gausslabs"] == "Gauss Labs"
+    assert await store.set_board_display_name("lever:gausslabs", "Gauss Labs Korea")
+    with pytest.raises(ValueError):
+        await store.set_board_display_name("lever:gausslabs", "Bad\nName")
+    reopened = Store(path)
+    await reopened.initialize()
+    assert (await reopened.board_labels())["lever:gausslabs"] == "Gauss Labs Korea"
 
 
 @pytest.mark.asyncio
