@@ -244,10 +244,12 @@ class GreenhouseCollector:
         self.boards = boards
         self.transport = transport
         self.errors = []
+        self.invalid_rows: dict[str, dict[str, int]] = {}
         self.partial_jobs: list[Job] = []
 
     async def collect(self) -> list[Job]:
         self.errors = []
+        self.invalid_rows = {}
         jobs = self.partial_jobs = []
         async with httpx.AsyncClient(
             timeout=12,
@@ -275,7 +277,13 @@ class GreenhouseCollector:
                         try:
                             jobs.append(normalize_greenhouse(company, board, row))
                         except (KeyError, ValueError) as exc:
-                            self.errors.append(f"{board}: invalid posting: {exc}")
+                            reason = (
+                                "posting_too_long"
+                                if str(exc) == "posting too long for safe qualification parsing"
+                                else "invalid_original_record"
+                            )
+                            invalid = self.invalid_rows.setdefault(f"greenhouse:{board}", {})
+                            invalid[reason] = invalid.get(reason, 0) + 1
                 except (httpx.HTTPError, ValueError, KeyError) as exc:
                     self.errors.append(f"{board}: {type(exc).__name__}")
         return jobs
@@ -290,10 +298,12 @@ class LeverCollector:
         self.sites = sites
         self.transport = transport
         self.errors = []
+        self.invalid_rows: dict[str, dict[str, int]] = {}
         self.partial_jobs: list[Job] = []
 
     async def collect(self) -> list[Job]:
         self.errors = []
+        self.invalid_rows = {}
         jobs = self.partial_jobs = []
         async with httpx.AsyncClient(
             timeout=12,
@@ -332,7 +342,10 @@ class LeverCollector:
                             or parsed.query
                             or parsed.fragment
                         ):
-                            self.errors.append(f"{site}: invalid posting URL")
+                            invalid = self.invalid_rows.setdefault(f"lever:{site}", {})
+                            invalid["invalid_original_url"] = (
+                                invalid.get("invalid_original_url", 0) + 1
+                            )
                             continue
                         raw_description = (
                             row.get("descriptionPlain") or row.get("description") or ""
@@ -346,10 +359,14 @@ class LeverCollector:
                         full_description = " ".join([description, *(text for _, text in sections)])
                         role_text = role_responsibilities(raw_description, sections)
                         if len(full_description) > 12000:
-                            self.errors.append(f"{site}: posting too long")
+                            invalid = self.invalid_rows.setdefault(f"lever:{site}", {})
+                            invalid["posting_too_long"] = invalid.get("posting_too_long", 0) + 1
                             continue
                         if not full_description.strip() or not row.get("text"):
-                            self.errors.append(f"{site}: incomplete posting")
+                            invalid = self.invalid_rows.setdefault(f"lever:{site}", {})
+                            invalid["incomplete_original"] = (
+                                invalid.get("incomplete_original", 0) + 1
+                            )
                             continue
                         commitment = str(categories.get("commitment") or "")
                         entry = bool(
@@ -530,10 +547,12 @@ class AshbyCollector:
         self.boards = boards
         self.transport = transport
         self.errors: list[str] = []
+        self.invalid_rows: dict[str, dict[str, int]] = {}
         self.partial_jobs: list[Job] = []
 
     async def collect(self) -> list[Job]:
         self.errors = []
+        self.invalid_rows = {}
         jobs = self.partial_jobs = []
         async with httpx.AsyncClient(
             timeout=12,
@@ -559,8 +578,9 @@ class AshbyCollector:
                             jobs.append(normalize_ashby(company, board, row))
                         except (KeyError, TypeError, ValueError) as exc:
                             if str(exc) != "outside South Korea":
-                                self.errors.append(
-                                    f"{board}: invalid posting: {type(exc).__name__}"
+                                invalid = self.invalid_rows.setdefault(f"ashby:{board}", {})
+                                invalid["invalid_original_record"] = (
+                                    invalid.get("invalid_original_record", 0) + 1
                                 )
                 except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
                     self.errors.append(f"{board}: {type(exc).__name__}")
@@ -643,10 +663,12 @@ class WorkableCollector:
         self.accounts = accounts
         self.transport = transport
         self.errors: list[str] = []
+        self.invalid_rows: dict[str, dict[str, int]] = {}
         self.partial_jobs: list[Job] = []
 
     async def collect(self) -> list[Job]:
         self.errors = []
+        self.invalid_rows = {}
         jobs = self.partial_jobs = []
         async with httpx.AsyncClient(
             timeout=12,
@@ -672,8 +694,9 @@ class WorkableCollector:
                             jobs.append(normalize_workable(company, account, row))
                         except (KeyError, TypeError, ValueError) as exc:
                             if str(exc) != "outside South Korea":
-                                self.errors.append(
-                                    f"{account}: invalid posting: {type(exc).__name__}"
+                                invalid = self.invalid_rows.setdefault(f"workable:{account}", {})
+                                invalid["invalid_original_record"] = (
+                                    invalid.get("invalid_original_record", 0) + 1
                                 )
                 except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
                     self.errors.append(f"{account}: {type(exc).__name__}")

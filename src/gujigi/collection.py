@@ -56,6 +56,15 @@ async def collect_once(store: Store, collectors) -> Summary:
         summary.collector_status[name] = (
             "FAILED" if failed and not candidates else "PARTIAL_SUCCESS" if errors else "SUCCESS"
         )
+        invalid_rows = getattr(collector, "invalid_rows", {})
+        for source, reasons in invalid_rows.items():
+            metrics = summary.source_metrics.setdefault(source, {})
+            for reason, count in reasons.items():
+                summary.discovered += count
+                summary.invalid += count
+                metrics["discovered"] = metrics.get("discovered", 0) + count
+                metrics["invalid"] = metrics.get("invalid", 0) + count
+                summary.rejection_reasons[reason] = summary.rejection_reasons.get(reason, 0) + count
         for job in candidates:
             summary.discovered += 1
             source = job.source if isinstance(job, Job) else name
@@ -167,7 +176,7 @@ async def collect_once(store: Store, collectors) -> Summary:
                     exclude={"verified_at"}
                 ):
                     summary.updated_ids.append(existing_id)
-        if not errors and name in {"greenhouse", "lever", "workable"}:
+        if not errors and not invalid_rows and name in {"greenhouse", "lever", "workable"}:
             await store.mark_unseen_attempts(
                 name,
                 {str(job.url) for job in candidates if isinstance(job, Job)},

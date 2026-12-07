@@ -5,7 +5,9 @@ import httpx
 import pytest
 
 from gujigi.bot import GujigiBot
+from gujigi.collection import collect_once
 from gujigi.collectors import (
+    GreenhouseCollector,
     LeverCollector,
     employment_from_text,
     explicit_deadline,
@@ -129,7 +131,41 @@ async def test_lever_rejects_cross_site_original_url():
 
     collector = LeverCollector({"Example": "example"}, transport=httpx.MockTransport(respond))
     assert await collector.collect() == []
-    assert collector.errors == ["example: invalid posting URL"]
+    assert collector.errors == []
+    assert collector.invalid_rows == {"lever:example": {"invalid_original_url": 1}}
+
+
+@pytest.mark.asyncio
+async def test_oversized_greenhouse_posting_is_invalid_not_collector_failure(tmp_path, monkeypatch):
+    def respond(request):
+        return httpx.Response(
+            200,
+            json={
+                "jobs": [
+                    {
+                        "id": 12,
+                        "title": "Backend Engineer",
+                        "absolute_url": "https://boards.greenhouse.io/example/jobs/12",
+                        "location": {"name": "Seoul"},
+                        "content": "x" * 12001,
+                    }
+                ]
+            },
+        )
+
+    store = Store(tmp_path / "oversized.db")
+    await store.initialize()
+
+    async def unexpected_closure(*args):
+        raise AssertionError("incomplete feed must not mark prior jobs closed")
+
+    monkeypatch.setattr(store, "mark_unseen_attempts", unexpected_closure)
+    collector = GreenhouseCollector({"Example": "example"}, httpx.MockTransport(respond))
+    result = await collect_once(store, [collector])
+    assert (result.discovered, result.verified, result.invalid, result.failures) == (1, 0, 1, 0)
+    assert result.rejection_reasons == {"posting_too_long": 1}
+    assert result.source_metrics["greenhouse:example"] == {"discovered": 1, "invalid": 1}
+    assert (await store.source_statistics())[0] == ("greenhouse:example", 1, 0, 0, 0, 1)
 
 
 @pytest.mark.asyncio
