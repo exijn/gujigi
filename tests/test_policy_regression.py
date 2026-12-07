@@ -1,3 +1,4 @@
+from gujigi.collectors import plain
 from gujigi.models import Category, Job
 from gujigi.policy import (
     business_type,
@@ -64,6 +65,16 @@ def test_preferred_experience_does_not_become_mandatory():
     assert mandatory_degree("Engineering degree preferred") is None
     assert mandatory_degree("\uacf5\ud559 \ud559\uc704 \uc6b0\ub300") is None
     assert mandatory_degree("Engineering degree, preferred in Computer Science")
+    assert mandatory_degree("Qualifications: Degree in Computer Science. Python experience.")
+    assert mandatory_degree(
+        "Qualifications: Degree in Software Engineering or at least 3 years of experience."
+    )
+    assert (
+        mandatory_degree(
+            "Qualifications: Degree in Software Engineering or at least one year of experience."
+        )
+        is None
+    )
     assert mandatory_degree(
         "Requirements Basic Qualifications 0–5 years. Bachelor's degree in Computer Science."
     )
@@ -82,6 +93,17 @@ def test_category_uses_role_not_generic_description():
     assert classify("Construction PM") == Category.OTHER
     assert not is_it_role("Junior Business Development Manager")
     assert is_it_role("Full Stack Developer")
+    assert is_it_role(
+        "QA Engineer",
+        "Design and build an automated testing framework for backend services.",
+    )
+    assert not is_it_role("QA Engineer", "Conduct manual testing and report bugs.")
+
+
+def test_escaped_html_is_decoded_before_text_extraction():
+    assert plain("&lt;p&gt;Build automated tests &amp; review results&lt;/p&gt;") == (
+        "Build automated tests & review results"
+    )
 
 
 def test_technology_boundaries_and_evidence_based_business_type():

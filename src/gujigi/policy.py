@@ -42,6 +42,12 @@ SENIOR = re.compile(
     r"\b(?:senior|staff|principal|lead|director|head of)\b|\uc2dc\ub2c8\uc5b4|\ucc45\uc784|\uc218\uc11d",
     re.IGNORECASE,
 )
+QA_ENGINEER = re.compile(r"\b(?:qa|quality assurance|test automation) engineer\b", re.IGNORECASE)
+QA_DEVELOPMENT = re.compile(
+    r"\b(?:build|develop|design|implement|maintain|scale)\b.{0,80}"
+    r"\b(?:automated tests?|test automation|automation frameworks?|testing frameworks?)\b",
+    re.IGNORECASE,
+)
 DEGREE = re.compile(
     r"(?:\brequired\s*:\s*)?(?:\uc804\ubb38\ub300|\uc804\ubb38\ud559\uc0ac|\ud559\uc0ac|\ub300\uc878|"
     r"\ub300\ud559\uad50? \uc878\uc5c5|4\ub144\uc81c|associate degree|bachelor.?s? degree|"
@@ -96,6 +102,26 @@ def minimum_experience(description: str) -> int | None:
 
 def mandatory_degree(description: str) -> str | None:
     required = mandatory_text(description)
+    if re.search(
+        r"\b(?:requirements|qualifications|how do i know if the role is right for me)\b",
+        required,
+        re.IGNORECASE,
+    ):
+        for match in re.finditer(
+            r"\bdegree in (?:computer science|software engineering|engineering|related field)\b",
+            required,
+            re.IGNORECASE,
+        ):
+            alternative = required[match.end() : match.end() + 110]
+            if re.match(r"\s*(?:preferred|a plus|우대)\b", alternative, re.IGNORECASE):
+                continue
+            if not re.search(
+                r"\bor\s+(?:at least\s+)?(?:one|two|1|2)\s+years?\b"
+                r"[^.;]{0,45}\bexperience\b",
+                alternative,
+                re.IGNORECASE,
+            ):
+                return match.group()
     match = DEGREE.search(required)
     if match:
         return match.group()
@@ -134,7 +160,7 @@ def classify(title: str, body: str = "") -> Category:
         return Category.PM
     if BACKEND.search(title):
         return Category.BACKEND
-    if is_it_role(title) and (
+    if is_it_role(title, body) and (
         JUNIOR.search(title)
         or re.search(r"\b(?:junior.level|entry.level)\b|\uc2e0\uc785", body, re.IGNORECASE)
     ):
@@ -142,8 +168,10 @@ def classify(title: str, body: str = "") -> Category:
     return Category.OTHER
 
 
-def is_it_role(title: str) -> bool:
-    return bool(IT_TITLE.search(title)) and not is_excluded_role(title)
+def is_it_role(title: str, body: str = "") -> bool:
+    return bool(
+        IT_TITLE.search(title) or (QA_ENGINEER.search(title) and QA_DEVELOPMENT.search(body))
+    ) and not is_excluded_role(title)
 
 
 def is_excluded_role(title: str) -> bool:

@@ -88,6 +88,44 @@ def test_greenhouse_conversion_internship_is_eligible_when_other_terms_verified(
     assert eligible(job)[0]
 
 
+@pytest.mark.asyncio
+async def test_escaped_greenhouse_qa_automation_contract_is_collected(tmp_path):
+    store = Store(tmp_path / "qa-automation.db")
+    await store.initialize()
+    row = {
+        "id": 15,
+        "absolute_url": "https://job-boards.greenhouse.io/example/jobs/15",
+        "title": "QA Engineer (1-Year Contract)",
+        "content": (
+            "&lt;p&gt;Qualifications: Degree in Computer Science or at least one year "
+            "of software-testing experience.&lt;/p&gt;"
+            "&lt;p&gt;Design and build an automated testing framework for backend "
+            "services.&lt;/p&gt;"
+        ),
+        "location": {"name": "Seoul, Korea"},
+    }
+    job = normalize_greenhouse("Example", "example", row)
+
+    class Collector:
+        name = "greenhouse"
+
+        def __init__(self):
+            self.errors = []
+
+        async def collect(self):
+            return [job]
+
+    result = await collect_once(store, [Collector()])
+    assert (result.discovered, result.verified, result.eligible, result.created) == (
+        1,
+        1,
+        1,
+        1,
+    )
+    assert job.education_text is None
+    assert "<p>" not in job.evidence[0]
+
+
 def test_only_explicit_valid_deadlines_are_extracted():
     assert explicit_deadline("지원 마감일: 2099.12.31") is not None
     assert explicit_deadline("Application deadline: 2099-12-31").isoformat() == "2099-12-31"

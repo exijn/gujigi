@@ -158,7 +158,7 @@ async def collect_once(store: Store, collectors) -> Summary:
                     ):
                         job.category = Category(category)
                         break
-            if job.category == Category.OTHER and not is_it_role(job.title):
+            if job.category == Category.OTHER and not is_it_role(job.title, " ".join(job.evidence)):
                 summary.rejected += 1
                 reject("non_it_role")
                 continue

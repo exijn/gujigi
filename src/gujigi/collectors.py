@@ -43,8 +43,8 @@ class Text(HTMLParser):
 
 def plain(html: str) -> str:
     parser = Text()
-    parser.feed(html)
-    return re.sub(r"\s+", " ", unescape(" ".join(parser.parts))).strip()
+    parser.feed(unescape(html))
+    return re.sub(r"\s+", " ", " ".join(parser.parts)).strip()
 
 
 ROLE_HEADING = re.compile(
