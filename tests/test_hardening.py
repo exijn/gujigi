@@ -88,6 +88,35 @@ def test_greenhouse_conversion_internship_is_eligible_when_other_terms_verified(
     assert eligible(job)[0]
 
 
+def test_greenhouse_time_type_metadata_confirms_employment():
+    job = normalize_greenhouse(
+        "Commvault",
+        "commvault",
+        {
+            "id": 5349251008,
+            "absolute_url": "https://job-boards.greenhouse.io/commvault/jobs/5349251008",
+            "title": "Software Engineer - Backend",
+            "content": "Basic Qualifications: Software engineering experience through internships or personal projects.",
+            "location": {"name": "Seoul, South Korea"},
+            "metadata": [{"name": "Time Type", "value": "Full Time"}],
+        },
+    )
+    assert job.employment_type == "정규직"
+    assert eligible(job)[0]
+
+
+def test_unrelated_greenhouse_metadata_cannot_claim_employment():
+    row = {
+        "id": 1,
+        "absolute_url": "https://job-boards.greenhouse.io/example/jobs/1",
+        "title": "Backend Engineer",
+        "content": "Backend systems development.",
+        "location": {"name": "Seoul"},
+        "metadata": [{"name": "Marketing Note", "value": "Full Time"}],
+    }
+    assert normalize_greenhouse("Example", "example", row).employment_type is None
+
+
 @pytest.mark.asyncio
 async def test_escaped_greenhouse_qa_automation_contract_is_collected(tmp_path):
     store = Store(tmp_path / "qa-automation.db")

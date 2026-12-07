@@ -134,7 +134,7 @@ def minimum_experience(description: str) -> int | None:
 def mandatory_degree(description: str) -> str | None:
     required = mandatory_text(description)
     if re.search(
-        r"\b(?:requirements|qualifications|how do i know if the role is right for me)\b",
+        r"\b(?:required|requirements|qualifications|how do i know if the role is right for me)\b",
         required,
         re.IGNORECASE,
     ):
@@ -157,13 +157,14 @@ def mandatory_degree(description: str) -> str | None:
     if match:
         return match.group()
     if re.search(
-        r"\b(?:requirements|basic qualifications|required qualifications|minimum qualifications)\b"
+        r"\b(?:required|requirements|qualifications)\b"
         r"|필수\s*요건|자격\s*요건",
         required,
         re.IGNORECASE,
     ):
         for match in re.finditer(
-            r"\b(?:bachelor.?s?|associate|college|university)\s+degree\b|학사|대졸|전문대",
+            r"\b(?:bachelor(?:['\u2019]s)?(?:\s+or\s+master(?:['\u2019]s)?)?|"
+            r"master(?:['\u2019]s)?|associate|college|university)\s+degree\b|학사|대졸|전문대",
             required,
             re.IGNORECASE,
         ):

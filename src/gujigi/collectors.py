@@ -203,6 +203,18 @@ def normalize_greenhouse(company: str, board: str, row: dict) -> Job:
     )
     edu_text = mandatory_degree(qualifications)
     employment = employment_from_text(title, qualifications)
+    if employment is None:
+        for field in row.get("metadata") or []:
+            if not isinstance(field, dict) or field.get("name") not in {
+                "Time Type",
+                "Employment Type",
+            }:
+                continue
+            value = field.get("value")
+            if isinstance(value, str):
+                employment = employment_from_text(title, f"Employment type: {value}")
+            if employment:
+                break
     deadline = explicit_deadline(description)
     return Job(
         company=company.strip(),

@@ -60,7 +60,26 @@ def test_original_requirement_overrides_short_education_excerpt():
             )
         ],
     )
-    assert eligible(job) == (False, "mandatory degree in original text")
+    assert eligible(job) == (False, "mandatory degree")
+
+
+def test_mandatory_bachelors_or_masters_degree_is_excluded():
+    job = Job(
+        company="Commvault",
+        title="Software Engineer - Automation",
+        url="https://job-boards.greenhouse.io/commvault/jobs/5349236008",
+        source="greenhouse:commvault",
+        employment_type="Full Time",
+        education_text="Bachelor’s or Master’s degree in Computer Science",
+        evidence=[
+            (
+                "Qualifications: New college graduate, or 1+ year of industry experience. "
+                "Bachelor’s or Master’s degree in Computer Science, Engineering, or a related field. "
+                "Nice to Have: cloud experience."
+            )
+        ],
+    )
+    assert eligible(job) == (False, "mandatory degree")
 
 
 @pytest.mark.asyncio
