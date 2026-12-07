@@ -643,16 +643,38 @@ class GujigiBot(commands.Bot):
     async def _collect_locked(self, source: str | None):
         logger.info("collection started: source=%s", source or "all")
         enabled = {name for name, _, active in await self.store.source_rows() if active}
+        board_rows = await self.store.board_rows()
+        enabled_boards = {name for name, _, active in board_rows if active}
         collectors = []
-        if "greenhouse" in enabled and self.boards and source in (None, "greenhouse"):
-            collectors.append(GreenhouseCollector(self.boards))
-        if "lever" in enabled and self.lever_sites and source in (None, "lever"):
-            collectors.append(LeverCollector(self.lever_sites))
-        if "workable" in enabled and self.workable_accounts and source in (None, "workable"):
-            collectors.append(WorkableCollector(self.workable_accounts))
+        if "greenhouse" in enabled and source in (None, "greenhouse"):
+            boards = {
+                company: token
+                for company, token in self.boards.items()
+                if f"greenhouse:{token}" in enabled_boards
+            }
+            if boards:
+                collectors.append(GreenhouseCollector(boards))
+        if "lever" in enabled and source in (None, "lever"):
+            sites = {
+                company: token
+                for company, token in self.lever_sites.items()
+                if f"lever:{token}" in enabled_boards
+            }
+            if sites:
+                collectors.append(LeverCollector(sites))
+        if "workable" in enabled and source in (None, "workable"):
+            accounts = {
+                company: token
+                for company, token in self.workable_accounts.items()
+                if f"workable:{token}" in enabled_boards
+            }
+            if accounts:
+                collectors.append(WorkableCollector(accounts))
         configured_ids = collector_source_ids(collectors)
         dynamic = [
-            row for row in await self.store.board_rows() if row[2] and row[0] not in configured_ids
+            row
+            for row in board_rows
+            if row[2] and row[0] not in configured_ids and row[0].split(":", 1)[0] in enabled
         ]
         if source is None and len(dynamic) > 12:
             start = datetime.now(KST).date().toordinal() % len(dynamic)
@@ -719,6 +741,7 @@ class GujigiBot(commands.Bot):
 
     async def _ai_passes(self, summary, ordinary_collectors):
         configured_ids = collector_source_ids(ordinary_collectors)
+        enabled = {name for name, _, active in await self.store.source_rows() if active}
         if self.codex_spool is None:
             summary.collector_status["codex_baseline"] = "DISABLED"
             summary.collector_status["codex_expanded"] = "DISABLED"
@@ -741,13 +764,6 @@ class GujigiBot(commands.Bot):
             if result.status != "SUCCESS":
                 summary.failures += 1
                 break
-            approved = []
-            if any(isinstance(item, GreenhouseCollector) for item in ordinary_collectors):
-                approved.append(GreenhouseCollector(self.boards))
-            if any(isinstance(item, LeverCollector) for item in ordinary_collectors):
-                approved.append(LeverCollector(self.lever_sites))
-            if any(isinstance(item, WorkableCollector) for item in ordinary_collectors):
-                approved.append(WorkableCollector(self.workable_accounts))
             requested_boards = set()
             for item in result.candidates:
                 try:
@@ -757,8 +773,17 @@ class GujigiBot(commands.Bot):
                         requested_boards.add(f"{identity[0]}:{identity[1]}")
                 except ValueError:
                     continue
+            approved = [
+                item
+                for item in ordinary_collectors
+                if collector_source_ids([item]) & requested_boards
+            ]
             for name, token, active in await self.store.board_rows():
-                if name not in requested_boards or name in configured_ids:
+                if (
+                    name not in requested_boards
+                    or name in configured_ids
+                    or name.split(":", 1)[0] not in enabled
+                ):
                     continue
                 if active and name.startswith("greenhouse:"):
                     approved.append(GreenhouseCollector({token: token}))

@@ -92,11 +92,19 @@ async def run(argv=None):
             ("lever", lever_sites),
             ("workable", workable_accounts),
         ):
+            if configured:
+                await store.register_source(kind, POLICY_DOCS[kind])
+        enabled_kinds = {name for name, _, enabled in await store.source_rows() if enabled}
+        for kind, configured in (
+            ("greenhouse", boards),
+            ("lever", lever_sites),
+            ("workable", workable_accounts),
+        ):
             for token in configured.values():
                 await store.register_configured_board(kind, token, POLICY_DOCS[kind])
         plans = []
         for name, token, enabled in await store.board_rows():
-            if not enabled:
+            if not enabled or name.split(":", 1)[0] not in enabled_kinds:
                 continue
             if name.startswith("greenhouse:"):
                 company = next((key for key, value in boards.items() if value == token), token)

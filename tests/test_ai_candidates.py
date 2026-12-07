@@ -279,6 +279,94 @@ async def test_configured_board_is_not_collected_twice(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_disabled_configured_board_is_skipped_by_daily_collection(monkeypatch, tmp_path):
+    store = Store(tmp_path / "disabled-board.db")
+    await store.initialize()
+    await store.register_source("greenhouse", "https://docs.greenhouse.io/job-board")
+    for token in ("enabled", "disabled"):
+        await store.register_configured_board(
+            "greenhouse", token, "https://docs.greenhouse.io/job-board"
+        )
+    assert await store.set_source_enabled("greenhouse:disabled", False)
+    bot = GujigiBot(store, {"Enabled": "enabled", "Disabled": "disabled"}, 42, None)
+    from gujigi.bot import DESTINATIONS
+
+    bot.channels_by_name = {name: object() for name in DESTINATIONS.values()}
+    bot.channels_by_name["즐겨찾기"] = object()
+    captured = []
+
+    async def fake_collect_once(_store, collectors):
+        captured.extend(collectors)
+        return Summary()
+
+    async def fake_deliver_pending(*_args):
+        return 0, 0
+
+    monkeypatch.setattr("gujigi.bot.collect_once", fake_collect_once)
+    monkeypatch.setattr("gujigi.bot.deliver_pending", fake_deliver_pending)
+    try:
+        await bot._collect_locked(None)
+    finally:
+        await bot.close()
+    assert len(captured) == 1
+    assert captured[0].boards == {"Enabled": "enabled"}
+
+
+@pytest.mark.asyncio
+async def test_disabled_source_kind_is_skipped_by_backfill(monkeypatch, tmp_path):
+    from gujigi.main import run
+
+    path = tmp_path / "disabled-kind.db"
+    store = Store(path)
+    await store.initialize()
+    await store.register_source("greenhouse", "https://docs.greenhouse.io/job-board")
+    assert await store.set_source_enabled("greenhouse", False)
+
+    async def unexpected_collect(_self):
+        raise AssertionError("disabled source was collected")
+
+    monkeypatch.setattr("gujigi.collectors.GreenhouseCollector.collect", unexpected_collect)
+    result = await run(["backfill", "--database", str(path), "--board", "Example=example"])
+    assert result == {}
+    assert ("greenhouse:example", "example", 1) in await store.board_rows()
+    assert not await store.backfill_done("greenhouse:example")
+
+
+@pytest.mark.asyncio
+async def test_disabled_board_is_not_used_for_ai_verification(monkeypatch, tmp_path):
+    store = Store(tmp_path / "disabled-ai-board.db")
+    await store.initialize()
+    await store.register_source("greenhouse", "https://docs.greenhouse.io/job-board")
+    await store.register_configured_board(
+        "greenhouse", "example", "https://docs.greenhouse.io/job-board"
+    )
+    assert await store.set_source_enabled("greenhouse:example", False)
+    candidate = Candidate(
+        company="Example",
+        title="Junior Backend",
+        url="https://job-boards.greenhouse.io/example/jobs/1234567",
+    )
+
+    async def fake_submit(_spool, *, expanded, keywords):
+        return SimpleNamespace(status="SUCCESS", candidates=[candidate])
+
+    approved = []
+
+    async def fake_collect_once(_store, collectors):
+        approved.extend(collectors[0].approved_collectors)
+        return Summary()
+
+    monkeypatch.setattr("gujigi.bot.submit", fake_submit)
+    monkeypatch.setattr("gujigi.bot.collect_once", fake_collect_once)
+    bot = GujigiBot(store, {"Example": "example"}, 42, None, codex_spool=tmp_path)
+    try:
+        await bot._ai_passes(Summary(), [])
+    finally:
+        await bot.close()
+    assert approved == []
+
+
+@pytest.mark.asyncio
 async def test_source_statistics_survive_reopen(tmp_path):
     path = tmp_path / "metrics.db"
     store = Store(path)
