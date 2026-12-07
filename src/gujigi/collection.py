@@ -46,6 +46,7 @@ class Summary:
     region_eligible: dict[str, int] = field(default_factory=dict)
     posting_languages: dict[str, int] = field(default_factory=dict)
     employer_origins: dict[str, int] = field(default_factory=dict)
+    candidate_regions: dict[str, int] = field(default_factory=dict)
 
 
 async def collect_once(store: Store, collectors) -> Summary:
@@ -216,6 +217,7 @@ async def collect_once(store: Store, collectors) -> Summary:
             )
     _, summary.pending = await store.counts()
     summary.candidate_pending = await store.candidate_pending_count()
+    summary.candidate_regions = await store.pending_candidate_regions()
     await store.record_source_statistics(summary.source_metrics)
     summary.duration_seconds = round(monotonic() - started, 2)
     return summary

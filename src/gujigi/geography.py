@@ -12,7 +12,7 @@ GYEONGGI = re.compile(
     re.IGNORECASE,
 )
 GWANGJU_JEONNAM = re.compile(
-    r"광주광역시|광주\s*(?:북구|광산구|첨단지구|AI\s*집적단지)|"
+    r"광주광역시|전남광주|광주\s*(?:동구|서구|남구|북구|광산구|첨단지구|AI\s*집적단지)|"
     r"gwangju\s*(?:metropolitan|buk-gu|gwangsan-gu)|"
     r"전남|전라남도|jeollanam|나주|naju",
     re.IGNORECASE,

@@ -20,6 +20,8 @@ from gujigi.geography import (
         ("Pangyo, Seongnam", "GYEONGGI_INCHEON"),
         ("경기 광주시", "GYEONGGI_INCHEON"),
         ("광주광역시 광산구", "GWANGJU_JEONNAM"),
+        ("광주 동구", "GWANGJU_JEONNAM"),
+        ("전남광주 동구", "GWANGJU_JEONNAM"),
         ("Gwangju Metropolitan City", "GWANGJU_JEONNAM"),
         ("나주 혁신도시", "GWANGJU_JEONNAM"),
         ("Busan, South Korea", "OTHER_KOREA"),

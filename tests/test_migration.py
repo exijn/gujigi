@@ -33,6 +33,6 @@ async def test_upgrade_existing_v5_database_preserves_settings(tmp_path):
     assert ("lever", "DOCUMENTED_PUBLIC_API", 1) in await store.source_rows()
     assert not await store.source_deliverable("lever:unknown")
     with sqlite3.connect(path) as db:
-        assert db.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0] == 10
+        assert db.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0] == 11
         assert "display_name" in {row[1] for row in db.execute("PRAGMA table_info(sources)")}
         assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"

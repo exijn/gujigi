@@ -42,6 +42,27 @@ def test_candidate_url_canonicalization():
 
 
 @pytest.mark.asyncio
+async def test_pending_candidate_region_requires_evidence_and_deduplicates(tmp_path):
+    store = Store(tmp_path / "candidates.db")
+    await store.initialize()
+    url = "https://example.com/jobs/1"
+    assert (
+        await store.queue_candidate(url, "Example", "Developer", "candidate:example.com")
+        == "PENDING"
+    )
+    assert (
+        await store.queue_candidate(
+            url, "Example", "Developer", "candidate:example.com", region="GWANGJU_JEONNAM"
+        )
+        == "PENDING"
+    )
+    assert await store.candidate_pending_count() == 1
+    assert await store.pending_candidate_regions() == {"GWANGJU_JEONNAM": 1}
+    with pytest.raises(ValueError):
+        await store.queue_candidate(url, "Example", "Developer", None, region="OVERSEAS")
+
+
+@pytest.mark.asyncio
 async def test_ai_candidate_requires_approved_original_board():
     approved = Job(
         company="Example",

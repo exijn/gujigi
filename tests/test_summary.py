@@ -31,3 +31,13 @@ def test_summary_embed_includes_source_and_rejection_metrics():
     assert "mandatory degree" in fields["제외 사유"]
     assert "workable:example" in fields["수집원별 결과"]
     assert fields["원문 검증 대기 후보"] == "1건"
+
+
+def test_summary_embed_reports_evidence_backed_pending_regions():
+    summary = Summary(
+        candidate_pending=3,
+        candidate_regions={"GWANGJU_JEONNAM": 2, "UNKNOWN": 1},
+    )
+    embed = summary_embed_from_payload(summary_payload(summary, "2026-12-08", []))
+    fields = {field.name: field.value for field in embed.fields}
+    assert fields["원문 검증 대기 후보"] == "3건 · 지역 확인 2건"

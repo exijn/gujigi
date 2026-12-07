@@ -120,8 +120,15 @@ def summary_embed(
     )
     embed.add_field(name="처리 내역", value=processing, inline=False)
     if summary.candidate_pending:
+        region_counts = summary.candidate_regions
+        known = sum(count for region, count in region_counts.items() if region != "UNKNOWN")
+        label = f"{summary.candidate_pending}건"
+        if region_counts:
+            label += f" · 지역 확인 {known}건"
         embed.add_field(
-            name="원문 검증 대기 후보", value=f"{summary.candidate_pending}건", inline=False
+            name="원문 검증 대기 후보",
+            value=label,
+            inline=False,
         )
     if any(
         state not in {"DISABLED", "SKIPPED"}

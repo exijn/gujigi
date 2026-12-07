@@ -6,6 +6,7 @@ from pathlib import Path
 
 import aiosqlite
 
+from .geography import REGIONS
 from .models import Job
 from .schedule import KST
 
@@ -219,6 +220,19 @@ class Store:
                         "finished_at TEXT, PRIMARY KEY(local_date,phase))"
                     )
                     await db.execute("INSERT INTO schema_migrations(version) VALUES(10)")
+                    await db.commit()
+                except Exception:
+                    await db.rollback()
+                    raise
+            versions = await db.execute_fetchall("SELECT MAX(version) FROM schema_migrations")
+            if versions[0][0] < 11:
+                await db.execute("BEGIN IMMEDIATE")
+                try:
+                    await db.execute(
+                        "ALTER TABLE candidate_queue ADD COLUMN location_region "
+                        "TEXT NOT NULL DEFAULT 'UNKNOWN'"
+                    )
+                    await db.execute("INSERT INTO schema_migrations(version) VALUES(11)")
                     await db.commit()
                 except Exception:
                     await db.rollback()
@@ -675,17 +689,42 @@ class Store:
                 (limit,),
             )
 
-    async def queue_candidate(self, url: str, company: str, title: str, source_name: str | None):
+    async def queue_candidate(
+        self,
+        url: str,
+        company: str,
+        title: str,
+        source_name: str | None,
+        *,
+        region: str = "UNKNOWN",
+    ):
+        if region not in (*REGIONS, "UNKNOWN", "MULTI_REGION"):
+            raise ValueError("invalid candidate region")
         async with self.connect() as db:
             await db.execute(
-                "INSERT OR IGNORE INTO candidate_queue(url,company,title,source_name) VALUES(?,?,?,?)",
-                (url, company[:160], title[:200], source_name),
+                "INSERT OR IGNORE INTO candidate_queue"
+                "(url,company,title,source_name,location_region) VALUES(?,?,?,?,?)",
+                (url, company[:160], title[:200], source_name, region),
             )
+            if region != "UNKNOWN":
+                await db.execute(
+                    "UPDATE candidate_queue SET location_region=? WHERE url=? "
+                    "AND location_region='UNKNOWN' AND status='PENDING'",
+                    (region, url),
+                )
             rows = await db.execute_fetchall(
                 "SELECT status FROM candidate_queue WHERE url=?", (url,)
             )
             await db.commit()
             return rows[0][0]
+
+    async def pending_candidate_regions(self) -> dict[str, int]:
+        async with self.connect() as db:
+            rows = await db.execute_fetchall(
+                "SELECT location_region,COUNT(*) FROM candidate_queue "
+                "WHERE status='PENDING' GROUP BY location_region"
+            )
+            return dict(rows)
 
     async def candidate_rejected(self, url: str) -> bool:
         async with self.connect() as db:

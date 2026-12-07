@@ -108,6 +108,25 @@ class GujigiBot(commands.Bot):
             ("검증 대기 후보", "candidate_pending"),
         ):
             embed.add_field(name=label, value=f"{stats[key]}건", inline=True)
+        pending_regions = await self.store.pending_candidate_regions()
+        if pending_regions:
+            names = {
+                "SEOUL": "서울",
+                "GYEONGGI_INCHEON": "경기·인천",
+                "GWANGJU_JEONNAM": "광주·전남",
+                "OTHER_KOREA": "기타 국내",
+                "DOMESTIC_REMOTE": "국내 원격",
+                "MULTI_REGION": "복수 지역",
+                "UNKNOWN": "지역 미상",
+            }
+            embed.add_field(
+                name="검증 대기 후보 지역",
+                value=" · ".join(
+                    f"{names.get(region, region)} {count}건"
+                    for region, count in pending_regions.items()
+                ),
+                inline=False,
+            )
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
     async def help_app_command(self, interaction: discord.Interaction):
@@ -753,6 +772,7 @@ class GujigiBot(commands.Bot):
                 await self.update_posting_messages(job_id, job)
         _, summary.pending = await self.store.counts()
         summary.candidate_pending = await self.store.candidate_pending_count()
+        summary.candidate_regions = await self.store.pending_candidate_regions()
         self._last_summary = summary
         logger.info(
             "collection finished: discovered=%d eligible=%d created=%d pending=%d failures=%d",
