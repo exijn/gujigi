@@ -29,23 +29,23 @@
 | 23 | 안랩클라우드메이트 | [Greeting](https://ahnlabcloudmate.career.greetinghr.com/ko/guide) | 보류, 회사별 API 키 필요 |
 | 24 | 당근 | [공식 채용](https://careers.daangn.com/jobs/) | 보류, 반복 수집 정책·원문 경로 미확인 |
 | 25 | 메가존클라우드 | [공식 채용](https://career.megazone.com/job_posting) | 보류, 신입 기술 직무 있으나 반복 수집 정책 미확인 |
-| 26 | NAVER | [공식 채용](https://recruit.navercorp.com/naver/recruitMain) | 재확인 |
-| 27 | 카카오 | [공식 채용](https://careers.kakao.com/jobs) | 재확인 |
-| 28 | 카카오엔터프라이즈 | [회사 사이트](https://www.kakaoenterprise.com/) | 재확인, 채용 목록 주소부터 재발견 필요 |
+| 26 | NAVER | [공식 채용](https://recruit.navercorp.com/rcrt/list.do) | 현재 목록 확인, 채용연계형 인턴 존재; 반복 수집 정책 미확인 |
+| 27 | 카카오 | [공식 채용](https://careers.kakao.com/jobs) | 현재 채용 앱 확인, 원문 API·반복 수집 정책 미확인 |
+| 28 | 카카오엔터프라이즈 | [공식 채용](https://careers.kakaoenterprise.com/) | 회사 사이트의 현재 채용 링크 확인, 정책 미확인 |
 | 29 | 카카오뱅크 | [공식 채용](https://recruit.kakaobank.com/jobs) | 사이트 확인, 반복 수집 정책 미확인 |
-| 30 | 우아한형제들 | [공식 채용](https://www.woowahan.com/#/recruit/tech) | 재확인 |
+| 30 | 우아한형제들 | [공식 채용](https://career.woowahan.com/) | 회사 사이트의 현재 채용 링크 확인, 정책 미확인 |
 | 31 | 라인플러스 | [공식 채용](https://recruit.linepluscorp.com/lineplus/career/list) | 재확인 |
 | 32 | NHN | [공식 채용](https://recruit.nhn.com/ent/index) | 재확인 |
-| 33 | 쿠팡 | [공식 채용](https://rocketyourcareer.kr.coupang.com/) | 재확인 |
-| 34 | 토스 | [공식 채용](https://toss.im/career) | 재확인 |
+| 33 | 쿠팡 | [공식 채용](https://www.coupang.jobs/kr/) | 이전 주소의 현재 리다이렉트 확인, 정책 미확인 |
+| 34 | 토스 | [공식 채용](https://toss.im/career) | 현재 채용 사이트 확인, 정책 미확인 |
 | 35 | 쏘카 | [채용 사이트](https://socar.recruiter.co.kr/appsite/company/index) | 재확인 |
 | 36 | 컴투스 | [채용 사이트](https://com2us.recruiter.co.kr/appsite/company/index) | 재확인 |
 | 37 | 딜리버리히어로코리아 | [채용 사이트](https://deliveryhero.recruiter.co.kr/appsite/company/index) | 재확인, 회사 현황 포함 |
 | 38 | 뱅크샐러드 | [과거 채용 주소](https://rainist.com/recruit) | 재확인, 주소 변경 가능성 높음 |
 | 39 | 야놀자 | [과거 채용 주소](https://yanolja.in/recruitment/) | 재확인 |
-| 40 | 엔씨소프트 | [공식 채용](https://careers.ncsoft.com/) | 재확인 |
+| 40 | 엔씨소프트 | [공식 채용](https://careers.ncsoft.com/) | 현재 사이트 확인, 화면상 공고 0건; 정책 미확인 |
 | 41 | 넥슨 | [공식 채용](https://career.nexon.com/user/recruit/notice/noticeList?joinCorp=NX) | 재확인 |
-| 42 | 넷마블 | [과거 채용 주소](https://company.netmarble.com/rem/www/noticelist.jsp) | 재확인 |
+| 42 | 넷마블 | [공식 채용](https://career.netmarble.com/) | 회사 사이트의 현재 채용 링크 확인, 정책 미확인 |
 | 43 | 네오위즈 | [채용 사이트](https://neowiz.recruiter.co.kr/appsite/company/index) | 재확인 |
 | 44 | 이스트소프트 | [채용 사이트](https://estsoft.recruiter.co.kr/appsite/company/index) | 재확인 |
 | 45 | 이베이코리아 | [과거 채용 주소](https://ebaykorea.recruiter.co.kr/appsite/company/index) | 재확인, 회사 현황 포함 |
