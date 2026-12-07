@@ -90,6 +90,10 @@ async def collect_once(store: Store, collectors) -> Summary:
                 continue
             summary.verified += 1
             metrics["verified"] = metrics.get("verified", 0) + 1
+            if await store.candidate_rejected(str(job.url)):
+                summary.rejected += 1
+                reject("owner_rejected_candidate")
+                continue
             await store.verify_queued_url(str(job.url))
             if job.status == RecruitmentStatus.CLOSED:
                 existing_id = await store.find_job_id(job)

@@ -1,6 +1,6 @@
 # 채용 발견과 원문 검증
 
-Codex 검색 결과는 공고가 아니라 **미검증 후보**다. HTTPS URL, 회사명, 제목만 `candidate_queue`에 보존한다. 임의 회사 도메인은 자동 요청하지 않는다. Greenhouse, Lever, Workable URL에서 게시판 식별자를 찾으면 `sources`에 비활성·승인 대기 상태로 제안한다. 소유자의 `/sources approve`는 해당 업체의 문서 URL과 실제 한국 공고가 있는 공개 API 응답을 확인한다. 이어 `/sources enable`로 켜야 수집한다. 소유자는 `/sources label`로 검증된 게시판의 회사 표시명을 저장할 수 있다. 원문 API에 일치하지 않는 후보는 발송하지 않는다. `/candidates list|reject`로 대기 후보를 관리한다.
+Codex 검색 결과는 공고가 아니라 **미검증 후보**다. HTTPS URL, 회사명, 제목만 `candidate_queue`에 보존한다. 임의 회사 도메인은 자동 요청하지 않는다. Greenhouse, Lever, Workable URL에서 게시판 식별자를 찾으면 `sources`에 비활성·승인 대기 상태로 제안한다. 소유자의 `/sources approve`는 해당 업체의 문서 URL과 실제 한국 공고가 있는 공개 API 응답을 확인한다. 이어 `/sources enable`로 켜야 수집한다. 소유자는 `/sources label`로 검증된 게시판의 회사 표시명을 저장할 수 있다. 원문 API에 일치하지 않는 후보는 발송하지 않는다. `/candidates list|reject`로 대기 후보를 관리하며, 거부된 URL은 재발견·일반 수집 시에도 발송하지 않는다.
 
 정기 수집은 기존 설정 게시판을 유지하고 승인된 신규 게시판을 하루 최대 12개씩 순환한다. 초기 백필은 `gujigi backfill`로 각 허용 게시판의 전체 공개 목록을 조회하며 게시 날짜를 제한하지 않는다. 완료된 게시판은 `backfill_progress`에 기록해 재시작 시 건너뛴다. 기존 `jobs`, `job_sources`, `job_messages` 고유 제약과 발송 상태는 그대로 사용한다. **운영 DB 마이그레이션 전 SQLite Backup API로 일관된 백업을 만들어야 한다.** 백필 CLI 자체는 Discord 메시지를 발송하지 않는다.
 

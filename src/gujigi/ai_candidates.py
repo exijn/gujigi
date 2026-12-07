@@ -101,21 +101,25 @@ class VerifiedCandidateCollector:
         for candidate in self.candidates:
             try:
                 url = candidate_url(str(candidate.url))
-                requested.add(url)
                 board = board_identity(str(candidate.url))
                 source = (
                     f"{board[0]}:{board[1]}" if board else f"candidate:{urlsplit(url).hostname}"
                 )
                 candidate_sources[url] = source
                 if self.store is not None:
-                    await self.store.queue_candidate(
+                    status = await self.store.queue_candidate(
                         url, candidate.company, candidate.title, source
                     )
+                    if status == "REJECTED":
+                        continue
                     if board:
                         await self.store.propose_board(*board)
+                requested.add(url)
             except ValueError:
                 self.errors.append("invalid candidate URL")
         verified = self.partial_jobs = []
+        if not requested:
+            return verified
         found = set()
         for collector in self.approved_collectors:
             try:

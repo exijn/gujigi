@@ -605,7 +605,19 @@ class Store:
                 "INSERT OR IGNORE INTO candidate_queue(url,company,title,source_name) VALUES(?,?,?,?)",
                 (url, company[:160], title[:200], source_name),
             )
+            rows = await db.execute_fetchall(
+                "SELECT status FROM candidate_queue WHERE url=?", (url,)
+            )
             await db.commit()
+            return rows[0][0]
+
+    async def candidate_rejected(self, url: str) -> bool:
+        async with self.connect() as db:
+            rows = await db.execute_fetchall(
+                "SELECT 1 FROM candidate_queue WHERE url=? AND status='REJECTED' LIMIT 1",
+                (url,),
+            )
+            return bool(rows)
 
     async def pending_candidates(self, limit: int = 30):
         async with self.connect() as db:
@@ -638,7 +650,8 @@ class Store:
             raise ValueError("invalid candidate status")
         async with self.connect() as db:
             await db.execute(
-                "UPDATE candidate_queue SET status=?,reason=?,checked_at=CURRENT_TIMESTAMP WHERE url=?",
+                "UPDATE candidate_queue SET status=?,reason=?,checked_at=CURRENT_TIMESTAMP "
+                "WHERE url=? AND status='PENDING'",
                 (status, reason[:300], url),
             )
             await db.commit()

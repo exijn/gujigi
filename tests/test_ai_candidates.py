@@ -211,6 +211,52 @@ async def test_corporate_page_discovery_remains_pending_without_fetch(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_owner_rejected_candidate_stays_excluded_from_ai_and_ordinary_collection(tmp_path):
+    store = Store(tmp_path / "rejected-candidate.db")
+    await store.initialize()
+    url = "https://jobs.lever.co/example/12345678-1234-1234-1234-123456789abc"
+    candidate = Candidate(company="Example", title="Junior Backend", url=url)
+    pending = VerifiedCandidateCollector([candidate], [], store)
+    assert await pending.collect() == []
+    candidate_id = (await store.pending_candidates())[0][0]
+    assert await store.reject_candidate(candidate_id, "owner excluded")
+
+    verified_job = Job(
+        company="Example",
+        title="Junior Backend Engineer",
+        url=url,
+        source="lever:example",
+        external_id="12345678-1234-1234-1234-123456789abc",
+        location="Seoul",
+        employment_type="Full-time",
+        original_verified=True,
+        verified_at=datetime.now(UTC),
+    )
+    calls = []
+
+    class OriginalCollector:
+        name = "lever"
+
+        def __init__(self):
+            self.errors = []
+
+        async def collect(self):
+            calls.append(1)
+            return [verified_job]
+
+    assert (
+        await VerifiedCandidateCollector([candidate], [OriginalCollector()], store).collect() == []
+    )
+    assert calls == []
+    result = await collect_once(store, [OriginalCollector()])
+    assert calls == [1]
+    assert (result.verified, result.created, result.rejected) == (1, 0, 1)
+    assert result.rejection_reasons == {"owner_rejected_candidate": 1}
+    assert await store.candidate_rejected(url)
+    assert await store.pending_candidates() == []
+
+
+@pytest.mark.asyncio
 async def test_pending_ai_discovery_counts_by_source_without_verification(tmp_path):
     store = Store(tmp_path / "pending-metrics.db")
     await store.initialize()
