@@ -9,7 +9,7 @@ async def deliver_pending(store, channels, callback_factory=None, *, allow_fixtu
     sent = 0
     uncertain = 0
     for job_id, destination, state, job in await store.pending_messages():
-        if state == "PENDING" and job.evidence and not eligible(job)[0]:
+        if state == "PENDING" and not eligible(job)[0]:
             await store.clear_message(job_id, destination)
             continue
         if not allow_fixture and not await store.source_deliverable(job.source):

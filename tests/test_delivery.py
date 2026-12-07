@@ -52,6 +52,7 @@ async def test_delivery_reconciles_after_recording_gap(tmp_path):
         url="https://example.com/jobs/4",
         source="fixture",
         category=Category.BACKEND,
+        employment_type="Full-time",
         original_verified=True,
         verified_at=datetime.now(UTC),
     )
@@ -158,6 +159,7 @@ async def test_owner_favorite_interaction_and_unauthorized_rejection(tmp_path):
         url="https://example.com/jobs/6",
         source="greenhouse:example",
         category=Category.BACKEND,
+        employment_type="Full-time",
         original_verified=True,
         verified_at=datetime.now(UTC),
     )
