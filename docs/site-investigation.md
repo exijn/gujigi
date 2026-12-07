@@ -14,7 +14,7 @@
 | 8 | Telnyx | [Greenhouse](https://job-boards.greenhouse.io/telnyx54) | 공개 ATS, 로컬 원문 시험 |
 | 9 | Censys | [Greenhouse](https://job-boards.greenhouse.io/censys) | 공개 ATS, 한국 직무 확인 |
 | 10 | Loonshot Games | [Greenhouse](https://job-boards.greenhouse.io/loonshotgames) | 공개 ATS, 서버 직무 5년 이상 제외 |
-| 11 | Moloco | [공식 채용](https://www.moloco.com/company/careers) · [Greenhouse](https://job-boards.greenhouse.io/moloco) | 공개 ATS, 서울 계약직 QA 자동화 개발 공고 1건 적격 검증 |
+| 11 | Moloco | [공식 채용](https://www.moloco.com/company/careers) · [Greenhouse](https://job-boards.greenhouse.io/moloco) | 공개 ATS, 운영 승인·백필; 서울 계약직 QA 자동화 개발 공고 1건 적격 |
 | 12 | Anthropic | [Greenhouse](https://job-boards.greenhouse.io/anthropic) | 공개 ATS, 서울 사업 직무 확인 |
 | 13 | Seoul Robotics | [Greenhouse](https://job-boards.greenhouse.io/seoulrobotics) | 공개 ATS, 고용 형태 불명 공고 보류 |
 | 14 | Palantir | [Lever](https://jobs.lever.co/palantir) | 공개 ATS, 운영 승인·적격 1건 |
@@ -58,8 +58,8 @@
 | 52 | Applied Intuition | [공식 채용](https://www.appliedintuition.com/kr/careers) · [Ashby 공고](https://jobs.ashbyhq.com/applied/ac63bfed-de2e-47e5-8f20-fb7e7854795c) | 서울 신입 공고 확인, Ashby 제삼자 반복 수집 정책 미확인 |
 | 53 | Bear Robotics | [공식 채용](https://www.bearrobotics.ai/careers/) · [Breezy 게시판](https://bear-robotics.breezy.hr/) | 서울 소프트웨어 직무 확인, Breezy 반복 수집 정책 미확인 |
 
-이 중 운영 승인·활성화는 1–3, 14, 17–19의 7곳이다. Ninehire와 Greeting은 회사 워크스페이스별 키가 필요하므로 키 없는 공개 사이트를 자동 수집 API로 취급하지 않는다. 과거 주소와 기술적으로 접근 가능한 페이지는 수집 허가의 근거가 아니다.
+이 중 운영 승인·활성화는 1–3, 11, 14, 17–19의 8곳이다. Ninehire와 Greeting은 회사 워크스페이스별 키가 필요하므로 키 없는 공개 사이트를 자동 수집 API로 취급하지 않는다. 과거 주소와 기술적으로 접근 가능한 페이지는 수집 허가의 근거가 아니다.
 
 추가 독립 시험 DB에서 Commvault Greenhouse와 Xsolla Lever는 원문 18건(각 6건·12건), 적격 0건, 제외 10건, 필드 미확인 8건, 수집 오류 0건이었다. Commvault 공고 6건은 고용 형태가 명시되지 않아 발표하지 않았다. Ashby의 [공식 공개 공고 API 문서](https://developers.ashbyhq.com/docs/public-job-posting-api)는 자사 채용 페이지 표시 용도를 설명한다. 제삼자의 반복 집계 허가까지 입증하지 않으므로 계속 비활성으로 둔다.
 
-Moloco Greenhouse의 같은 시점 독립 시험에서는 국내 공고 11건을 검증했다. 수정 전 적격 0건·제외 4건·필드 미확인 7건이었고, 원문 HTML 해독과 QA 자동화 개발 역할 판별을 고친 뒤 적격 1건·제외 3건·필드 미확인 7건이었다. 신규 적격은 [QA Engineer (1-Year Contract)](https://job-boards.greenhouse.io/moloco/jobs/8003052003)이다. 계약직이며 자동화 테스트 프레임워크를 구축하고, 관련 학위 **또는** 소프트웨어 테스트 경력 1년을 인정한다. 수집 오류는 두 시험 모두 0건이었다. 운영 승인·백필 결과는 별도로 기록한다.
+Moloco Greenhouse의 같은 시점 독립 시험에서는 국내 공고 11건을 검증했다. 수정 전 적격 0건·제외 4건·필드 미확인 7건이었고, 원문 HTML 해독과 QA 자동화 개발 역할 판별을 고친 뒤 적격 1건·제외 3건·필드 미확인 7건이었다. 신규 적격은 [QA Engineer (1-Year Contract)](https://job-boards.greenhouse.io/moloco/jobs/8003052003)이다. 계약직이며 자동화 테스트 프레임워크를 구축하고, 관련 학위 **또는** 소프트웨어 테스트 경력 1년을 인정한다. 수집 오류는 두 시험 모두 0건이었다. 운영 백필에서도 신규 적격 1건을 저장했다. 기존 알림은 재발송하지 않았고 신규 공고는 발송 대기 1건이다.
