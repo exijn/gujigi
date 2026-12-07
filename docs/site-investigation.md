@@ -19,7 +19,7 @@
 | 13 | Seoul Robotics | [Greenhouse](https://job-boards.greenhouse.io/seoulrobotics) | 공개 ATS, 고용 형태 불명 공고 보류 |
 | 14 | Palantir | [Lever](https://jobs.lever.co/palantir) | 공개 ATS, 운영 승인·적격 1건 |
 | 15 | Xsolla | [공식 채용](https://xsolla.com/careers) · [Lever](https://jobs.lever.co/xsolla) | 운영 승인·백필, 국내 원문 12건 중 적격 0건 |
-| 16 | Gauss Labs | [Lever](https://jobs.lever.co/gausslabs) | 공개 ATS, 서울 소프트웨어 직무 학사 필수 |
+| 16 | Gauss Labs | [공식 채용](https://www.gausslabs.ai/career) · [Lever](https://jobs.lever.co/gausslabs) | 운영 승인·백필; 국내 원문 13건 중 적격 0건 |
 | 17 | Lunit | [Workable](https://apply.workable.com/lunit/) | 공개 ATS, 운영 승인 |
 | 18 | AIRS Medical | [Workable](https://apply.workable.com/airs-medical-inc/) | 공개 ATS, 운영 승인 |
 | 19 | LVIS | [Workable](https://apply.workable.com/lvis-team/) | 공개 ATS, 운영 승인; 학사 필수 제외 |
@@ -58,7 +58,7 @@
 | 52 | Applied Intuition | [공식 채용](https://www.appliedintuition.com/kr/careers) · [Ashby 공고](https://jobs.ashbyhq.com/applied/ac63bfed-de2e-47e5-8f20-fb7e7854795c) | 서울 신입 공고 확인, Ashby 제삼자 반복 수집 정책 미확인 |
 | 53 | Bear Robotics | [공식 채용](https://www.bearrobotics.ai/careers/) · [Breezy 게시판](https://bear-robotics.breezy.hr/) | 서울 소프트웨어 직무 확인, Breezy 반복 수집 정책 미확인 |
 
-이 중 운영 승인·활성화는 1–3, 11, 14–15, 17–19의 9곳이다. Ninehire와 Greeting은 회사 워크스페이스별 키가 필요하므로 키 없는 공개 사이트를 자동 수집 API로 취급하지 않는다. 과거 주소와 기술적으로 접근 가능한 페이지는 수집 허가의 근거가 아니다.
+이 중 운영 승인·활성화는 1–3, 11, 14–19의 10곳이다. Ninehire와 Greeting은 회사 워크스페이스별 키가 필요하므로 키 없는 공개 사이트를 자동 수집 API로 취급하지 않는다. 과거 주소와 기술적으로 접근 가능한 페이지는 수집 허가의 근거가 아니다.
 
 추가 독립 시험 DB에서 Commvault Greenhouse와 Xsolla Lever는 원문 18건(각 6건·12건), 적격 0건, 제외 10건, 필드 미확인 8건, 수집 오류 0건이었다. Commvault 공고 6건은 고용 형태가 명시되지 않아 발표하지 않았다. Ashby의 [공식 공개 공고 API 문서](https://developers.ashbyhq.com/docs/public-job-posting-api)는 자사 채용 페이지 표시 용도를 설명한다. 제삼자의 반복 집계 허가까지 입증하지 않으므로 계속 비활성으로 둔다.
 
