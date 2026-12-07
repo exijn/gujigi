@@ -1,3 +1,4 @@
+import asyncio
 import re
 import sqlite3
 from contextlib import asynccontextmanager
@@ -88,6 +89,15 @@ class Store:
             yield db
 
     async def initialize(self):
+        for attempt in range(3):
+            try:
+                return await self._initialize_once()
+            except sqlite3.OperationalError as exc:
+                if "database is locked" not in str(exc).casefold() or attempt == 2:
+                    raise
+                await asyncio.sleep(attempt + 1)
+
+    async def _initialize_once(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
         async with self.connect() as db:
             await db.execute("PRAGMA journal_mode=WAL")

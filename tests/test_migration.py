@@ -36,3 +36,26 @@ async def test_upgrade_existing_v5_database_preserves_settings(tmp_path):
         assert db.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0] == 11
         assert "display_name" in {row[1] for row in db.execute("PRAGMA table_info(sources)")}
         assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+
+
+@pytest.mark.asyncio
+async def test_startup_retries_transient_sqlite_writer_lock(tmp_path, monkeypatch):
+    store = Store(tmp_path / "startup.db")
+    initialize_once = store._initialize_once
+    attempts = 0
+
+    async def transient_lock():
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise sqlite3.OperationalError("database is locked")
+        return await initialize_once()
+
+    async def no_delay(_seconds):
+        return None
+
+    monkeypatch.setattr(store, "_initialize_once", transient_lock)
+    monkeypatch.setattr("gujigi.database.asyncio.sleep", no_delay)
+    await store.initialize()
+    assert attempts == 2
+    assert await store.setting("missing", "ready") == "ready"
