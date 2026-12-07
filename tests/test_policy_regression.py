@@ -53,6 +53,10 @@ def test_preferred_experience_does_not_become_mandatory():
     assert not eligible(posting(min_years=3, entry_level=True))[0]
     assert minimum_experience("2+ years shipping production software") == 2
     assert minimum_experience("At least 3 years of experience") == 3
+    assert minimum_experience("At least three years of experience") == 3
+    assert minimum_experience("Two to four years of professional experience") == 2
+    assert minimum_experience("Three years of experience preferred") is None
+    assert minimum_experience("The company has operated for three years.") is None
     assert minimum_experience("\uacbd\ub825 3\ub144 \uc774\ud558") is None
     assert minimum_experience("Required: Python. Preferred Qualifications: 5+ years") is None
     assert mandatory_degree("Bachelor's degree required")

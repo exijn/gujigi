@@ -97,6 +97,37 @@ def minimum_experience(description: str) -> int | None:
             ):
                 continue
             values.append(int(match.group(1)))
+    words = {
+        "one": 1,
+        "two": 2,
+        "three": 3,
+        "four": 4,
+        "five": 5,
+        "six": 6,
+        "seven": 7,
+        "eight": 8,
+        "nine": 9,
+        "ten": 10,
+    }
+    for match in re.finditer(
+        r"\b(?:at least\s+|minimum(?: of)?\s+)?"
+        r"(one|two|three|four|five|six|seven|eight|nine|ten)"
+        r"(?:\s*\+|\s*(?:to|[-–])\s*(?:one|two|three|four|five|six|seven|eight|nine|ten))?"
+        r"\s+years?\b(?:\s+(?:of\s+)?(?:professional\s+)?experience)?",
+        required,
+        re.IGNORECASE,
+    ):
+        if not re.match(r"(?:at least|minimum)\b", match.group(), re.IGNORECASE) and not re.search(
+            r"\bexperience$", match.group(), re.IGNORECASE
+        ):
+            continue
+        before = required[max(0, match.start() - 35) : match.start()]
+        after = required[match.end() : match.end() + 35]
+        if re.search(r"(?:preferred|nice to have|우대)\s*:?\s*$", before, re.IGNORECASE):
+            continue
+        if re.match(r"\s*(?:is\s+)?(?:preferred|nice to have|우대)\b", after, re.IGNORECASE):
+            continue
+        values.append(words[match.group(1).casefold()])
     return max(values) if values else None
 
 
