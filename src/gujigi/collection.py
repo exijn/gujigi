@@ -57,6 +57,10 @@ async def collect_once(store: Store, collectors) -> Summary:
             "FAILED" if failed and not candidates else "PARTIAL_SUCCESS" if errors else "SUCCESS"
         )
         invalid_rows = getattr(collector, "invalid_rows", {})
+        for source, count in getattr(collector, "pending_discoveries", {}).items():
+            metrics = summary.source_metrics.setdefault(source, {})
+            summary.discovered += count
+            metrics["discovered"] = metrics.get("discovered", 0) + count
         for source, reasons in invalid_rows.items():
             metrics = summary.source_metrics.setdefault(source, {})
             for reason, count in reasons.items():

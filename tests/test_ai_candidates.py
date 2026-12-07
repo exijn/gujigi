@@ -13,7 +13,7 @@ from gujigi.ai_candidates import (
 )
 from gujigi.bot import GujigiBot
 from gujigi.codex_worker import Candidate
-from gujigi.collection import Summary
+from gujigi.collection import Summary, collect_once
 from gujigi.database import Store
 from gujigi.models import Job
 
@@ -73,6 +73,7 @@ async def test_ai_candidate_requires_approved_original_board():
     collector = VerifiedCandidateCollector(candidates, [Board()])
     assert await collector.collect() == [approved]
     assert len(collector.errors) == 1
+    assert collector.pending_discoveries == {"greenhouse:example": 1}
 
 
 @pytest.mark.asyncio
@@ -201,6 +202,33 @@ async def test_corporate_page_discovery_remains_pending_without_fetch(tmp_path):
     collector = VerifiedCandidateCollector([candidate], [], store)
     assert await collector.collect() == []
     assert (await store.pending_candidates())[0][3] == str(candidate.url)
+    assert (await store.pending_candidates())[0][4] == "candidate:careers.example.com"
+
+
+@pytest.mark.asyncio
+async def test_pending_ai_discovery_counts_by_source_without_verification(tmp_path):
+    store = Store(tmp_path / "pending-metrics.db")
+    await store.initialize()
+    candidate = Candidate(
+        company="Example", title="Junior Backend", url="https://careers.example.com/jobs/1"
+    )
+    summary = await collect_once(store, [VerifiedCandidateCollector([candidate], [], store)])
+    assert (summary.discovered, summary.verified, summary.eligible, summary.created) == (
+        1,
+        0,
+        0,
+        0,
+    )
+    assert summary.candidate_pending == 1
+    assert summary.source_metrics == {"candidate:careers.example.com": {"discovered": 1}}
+    assert (await store.source_statistics())[0] == (
+        "candidate:careers.example.com",
+        1,
+        0,
+        0,
+        0,
+        0,
+    )
 
 
 @pytest.mark.asyncio

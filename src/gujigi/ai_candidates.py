@@ -91,17 +91,23 @@ class VerifiedCandidateCollector:
         self.store = store
         self.errors: list[str] = []
         self.partial_jobs: list[Job] = []
+        self.pending_discoveries: dict[str, int] = {}
 
     async def collect(self) -> list[Job]:
         self.errors = []
+        self.pending_discoveries = {}
         requested = set()
+        candidate_sources = {}
         for candidate in self.candidates:
             try:
                 url = candidate_url(str(candidate.url))
                 requested.add(url)
+                board = board_identity(str(candidate.url))
+                source = (
+                    f"{board[0]}:{board[1]}" if board else f"candidate:{urlsplit(url).hostname}"
+                )
+                candidate_sources[url] = source
                 if self.store is not None:
-                    board = board_identity(str(candidate.url))
-                    source = f"{board[0]}:{board[1]}" if board else None
                     await self.store.queue_candidate(
                         url, candidate.company, candidate.title, source
                     )
@@ -127,6 +133,9 @@ class VerifiedCandidateCollector:
                         await self.store.set_candidate_status(
                             identity, "VERIFIED", "original API match"
                         )
+        for url in requested - found:
+            source = candidate_sources[url]
+            self.pending_discoveries[source] = self.pending_discoveries.get(source, 0) + 1
         if self.store is None:
             self.errors.extend(
                 "candidate not found on approved original board" for _ in requested - found
