@@ -52,6 +52,19 @@ async def bounded_output(process, limit: int = 512_000) -> bytes:
     return bytes(chunks)
 
 
+async def stop_process(process, wait_timeout: float = 5) -> None:
+    if process.returncode is not None:
+        return
+    process.kill()
+    try:
+        await asyncio.wait_for(process.wait(), wait_timeout)
+    except TimeoutError:
+        # A descendant can retain the stdout pipe after the CLI exits.
+        transport = getattr(process.stdout, "_transport", None)
+        if transport is not None:
+            transport.close()
+
+
 async def discover(
     auth_directory: Path,
     *,
@@ -119,12 +132,10 @@ async def discover(
         try:
             output = await asyncio.wait_for(bounded_output(process), timeout)
         except TimeoutError:
-            process.kill()
-            await process.wait()
+            await stop_process(process)
             return "TIMEOUT", []
         except ValueError:
-            process.kill()
-            await process.wait()
+            await stop_process(process)
             return "INVALID", []
         if process.returncode != 0:
             lower = output.decode("utf-8", errors="ignore").casefold()

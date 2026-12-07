@@ -7,7 +7,7 @@ from uuid import uuid4
 
 import pytest
 
-from gujigi.codex_worker import discover
+from gujigi.codex_worker import discover, stop_process
 from gujigi.worker_spool import (
     Request,
     Result,
@@ -128,6 +128,31 @@ async def test_codex_timeout_terminates_subprocess(monkeypatch, tmp_path):
     assert status == "TIMEOUT"
     assert candidates == []
     assert stopped.is_set()
+
+
+@pytest.mark.asyncio
+async def test_stop_process_does_not_hang_on_retained_stdout_pipe():
+    class Transport:
+        closed = False
+
+        def close(self):
+            self.closed = True
+
+    class Process:
+        returncode = None
+        stdout = SimpleNamespace(_transport=Transport())
+        killed = False
+
+        def kill(self):
+            self.killed = True
+
+        async def wait(self):
+            await asyncio.Event().wait()
+
+    process = Process()
+    await stop_process(process, wait_timeout=0.01)
+    assert process.killed
+    assert process.stdout._transport.closed
 
 
 def test_stale_worker_cleanup_only_removes_protocol_files(tmp_path):

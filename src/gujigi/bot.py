@@ -832,7 +832,9 @@ class GujigiBot(commands.Bot):
             if status != "SUCCESS":
                 summary.ai_failure_reasons[name] = reason or status
                 summary.failures += 1
-                break
+                if expanded or status in {"AUTH_REQUIRED", "USAGE_LIMITED", "WORKER_UNAVAILABLE"}:
+                    break
+                continue
             from .codex_worker import Candidate
 
             candidates = [Candidate.model_validate(item) for item in json.loads(candidate_payload)]

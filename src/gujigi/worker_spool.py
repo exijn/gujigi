@@ -1,6 +1,7 @@
 """Bounded file exchange between the bot and a separately credentialed worker."""
 
 import asyncio
+import logging
 import os
 import re
 import time
@@ -12,6 +13,7 @@ from pydantic import BaseModel, Field
 from .codex_worker import Candidate, discover
 
 JOB_FILE = re.compile(r"^[0-9a-f]{32}\.json$")
+logger = logging.getLogger(__name__)
 
 
 class Request(BaseModel):
@@ -189,6 +191,12 @@ async def process_once(root: Path, auth_directory: Path) -> int:
                 )
                 payload = result.model_dump_json()
             publish(target, payload)
+        logger.info(
+            "Codex %s finished: %s in %.2fs",
+            "expanded" if request.expanded else "baseline",
+            result.status,
+            result.duration_seconds,
+        )
         path.unlink(missing_ok=True)
         processed += 1
     return processed
@@ -208,6 +216,7 @@ async def run_worker(root: Path, auth_directory: Path) -> None:
 def main() -> None:
     import argparse
 
+    logging.basicConfig(level=logging.INFO)
     parser = argparse.ArgumentParser()
     parser.add_argument("--spool", type=Path, required=True)
     parser.add_argument("--auth-directory", type=Path, required=True)

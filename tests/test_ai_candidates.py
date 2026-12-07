@@ -16,6 +16,7 @@ from gujigi.codex_worker import Candidate
 from gujigi.collection import Summary, collect_once
 from gujigi.database import Store
 from gujigi.models import Job
+from gujigi.schedule import KST
 
 
 def test_candidate_url_canonicalization():
@@ -208,6 +209,32 @@ async def test_codex_auth_failure_is_persisted_without_retry(monkeypatch, tmp_pa
         assert first.collector_status["codex_baseline"] == "AUTH_REQUIRED"
         assert second.collector_status["codex_baseline"] == "AUTH_REQUIRED"
         assert await store.latest_codex_runs()
+    finally:
+        await bot.close()
+
+
+@pytest.mark.asyncio
+async def test_codex_timeout_allows_one_conditional_expanded_pass(monkeypatch, tmp_path):
+    calls = []
+
+    async def fake_submit(_spool, *, expanded, deep, keywords):
+        calls.append(expanded)
+        return SimpleNamespace(status="SUCCESS", candidates=[])
+
+    monkeypatch.setattr("gujigi.bot.submit", fake_submit)
+    monkeypatch.setattr("gujigi.bot.worker_health", lambda _spool: "READY")
+    store = Store(tmp_path / "timeout.db")
+    await store.initialize()
+    day = datetime.now(KST).date().isoformat()
+    assert await store.claim_codex_run(day, "baseline", "backfill", False)
+    await store.finish_codex_run(day, "baseline", "TIMEOUT", "[]", 150.0, "TIMEOUT")
+    bot = GujigiBot(store, {}, 42, None, codex_spool=tmp_path)
+    try:
+        summary = Summary()
+        await bot._ai_passes(summary, [], trigger="backfill")
+        assert calls == [True]
+        assert summary.collector_status["codex_baseline"] == "TIMEOUT"
+        assert summary.collector_status["codex_expanded"] == "SUCCESS"
     finally:
         await bot.close()
 
