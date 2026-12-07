@@ -49,3 +49,25 @@ async def test_backfill_resumes_without_duplicate_delivery(monkeypatch, tmp_path
     assert calls == [1]
     store = Store(path)
     assert await store.counts() == (1, 1)
+
+
+@pytest.mark.asyncio
+async def test_backfill_respects_disabled_configured_board(monkeypatch, tmp_path):
+    path = str(tmp_path / "disabled.db")
+    store = Store(path)
+    await store.initialize()
+    await store.register_configured_board(
+        "workable",
+        "example",
+        "https://help.workable.com/hc/en-us/articles/4903195036183-Troubleshooting-API-issues",
+    )
+    assert await store.set_source_enabled("workable:example", False)
+
+    async def forbidden_collect(self):
+        raise AssertionError("disabled board must not be fetched")
+
+    monkeypatch.setattr(main.WorkableCollector, "collect", forbidden_collect)
+    result = await main.run(["backfill", "--database", path, "--workable", "Example=example"])
+    assert result == {}
+    assert not await store.backfill_done("workable:example")
+    assert not await store.source_deliverable("workable:example")

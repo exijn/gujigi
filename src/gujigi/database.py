@@ -702,7 +702,8 @@ class Store:
         async with self.connect() as db:
             return await db.execute_fetchall(
                 "SELECT name,board_token,enabled FROM sources WHERE board_token IS NOT NULL "
-                "AND policy_status='DOCUMENTED_PUBLIC_API' AND verification_status='VERIFIED'"
+                "AND policy_status='DOCUMENTED_PUBLIC_API' AND verification_status='VERIFIED' "
+                "ORDER BY name"
             )
 
     async def pending_board(self, name: str):

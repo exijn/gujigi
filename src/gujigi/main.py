@@ -8,7 +8,7 @@ from pathlib import Path
 from .collection import collect_once
 from .collectors import GreenhouseCollector, LeverCollector, WorkableCollector
 from .config import Settings
-from .database import Store
+from .database import POLICY_DOCS, Store
 from .models import Job
 
 
@@ -87,22 +87,28 @@ async def run(argv=None):
     if workable_accounts:
         collectors.append(WorkableCollector(workable_accounts))
     if args.command == "backfill":
+        for kind, configured in (
+            ("greenhouse", boards),
+            ("lever", lever_sites),
+            ("workable", workable_accounts),
+        ):
+            for token in configured.values():
+                await store.register_configured_board(kind, token, POLICY_DOCS[kind])
         plans = []
-        for company, token in boards.items():
-            plans.append((f"greenhouse:{token}", GreenhouseCollector({company: token})))
-        for company, token in lever_sites.items():
-            plans.append((f"lever:{token}", LeverCollector({company: token})))
-        for company, token in workable_accounts.items():
-            plans.append((f"workable:{token}", WorkableCollector({company: token})))
         for name, token, enabled in await store.board_rows():
             if not enabled:
                 continue
             if name.startswith("greenhouse:"):
-                plans.append((name, GreenhouseCollector({token: token})))
+                company = next((key for key, value in boards.items() if value == token), token)
+                plans.append((name, GreenhouseCollector({company: token})))
             elif name.startswith("lever:"):
-                plans.append((name, LeverCollector({token: token})))
+                company = next((key for key, value in lever_sites.items() if value == token), token)
+                plans.append((name, LeverCollector({company: token})))
             elif name.startswith("workable:"):
-                plans.append((name, WorkableCollector({token: token})))
+                company = next(
+                    (key for key, value in workable_accounts.items() if value == token), token
+                )
+                plans.append((name, WorkableCollector({company: token})))
         results = {}
         for name, collector in dict(plans).items():
             if await store.backfill_done(name):
