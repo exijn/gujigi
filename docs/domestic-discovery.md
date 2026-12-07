@@ -45,3 +45,5 @@
 고용 형태 누락을 실제 API 응답과 다시 대조했다. LG AI Research의 누락 17건은 표본 공고에 고용 형태 메타데이터와 본문 표시가 없었다. Moloco의 누락 7건도 표본 원문에 고용 형태가 없었고, `employment type` 문자열은 복리후생이 고용 형태에 따라 달라진다는 일반 안내였다. 이 문장을 정규직 근거로 사용하지 않는다. Xsolla의 누락 표본은 시니어 사업개발 직무로 별도 제외 대상이다. 미확인 고용 형태는 계속 무효로 집계하며 발송하지 않는다.
 
 검증 대기 후보 11건에는 모두 `source policy unconfirmed` 사유를 기록했다. 기록 중 일회성 DB 갱신과 봇 시작이 겹쳐 짧은 SQLite 잠금 오류가 발생했으며, 재시작 후 Discord 9개 채널에 재연결됐다. 이후 일시적인 잠금에 한해 시작 시 최대 3회 재시도하도록 수정했다. DB 무결성은 `ok`, 해당 날짜 요약은 1건, 발송 기록은 중복 없이 유지됐다.
+
+AI가 찾은 [포스타입 Ninehire 백엔드 공고](https://postype.ninehire.site/job_posting/4JWU06lV?jobPostingSource=jobKorea)는 공개 원문에 Java·Spring, 신입/경력, 정규직, 서울 근무가 보인다. 현재 [포스타입 공식 채용 목록](https://about.postype.com/apply)에도 같은 공고가 표시된다. 하지만 [Ninehire 공식 API 설명](https://guide.ninehire.com/ko/articles/14664598-api-%EC%97%B0%EB%8F%99)은 회사 워크스페이스 권한을 전제로 하고, 반복 자동 수집 권한은 확인되지 않았다. `ninehire:postype`은 근거 URL과 함께 `POLICY_UNCONFIRMED`·비활성으로 등록했고 공고 후보는 대기 상태로 유지했다.
