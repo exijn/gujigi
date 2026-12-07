@@ -71,3 +71,25 @@ async def test_backfill_respects_disabled_configured_board(monkeypatch, tmp_path
     assert result == {}
     assert not await store.backfill_done("workable:example")
     assert not await store.source_deliverable("workable:example")
+
+
+@pytest.mark.asyncio
+async def test_collect_respects_disabled_configured_board(monkeypatch, tmp_path):
+    path = str(tmp_path / "disabled-collect.db")
+    store = Store(path)
+    await store.initialize()
+    await store.register_configured_board(
+        "workable",
+        "example",
+        "https://help.workable.com/hc/en-us/articles/4903195036183-Troubleshooting-API-issues",
+    )
+    assert await store.set_source_enabled("workable:example", False)
+
+    async def forbidden_collect(self):
+        raise AssertionError("disabled board must not be fetched")
+
+    monkeypatch.setattr(main.WorkableCollector, "collect", forbidden_collect)
+    result = await main.run(["collect", "--database", path, "--workable", "Example=example"])
+    assert result.discovered == 0
+    assert result.collector_status == {"ordinary": "UNCONFIGURED"}
+    assert not await store.source_deliverable("workable:example")

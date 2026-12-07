@@ -62,30 +62,21 @@ async def run(argv=None):
         return target
     store = Store(args.database)
     await store.initialize()
-    collectors = []
-    if args.fixture:
-        collectors.append(FixtureCollector(args.fixture))
     boards = {}
     for item in args.board or os.getenv("GREENHOUSE_BOARDS", "").split(","):
         if "=" in item:
             company, token = item.split("=", 1)
             boards[company.strip()] = token.strip()
-    if boards:
-        collectors.append(GreenhouseCollector(boards))
     lever_sites = {}
     for item in args.lever or os.getenv("LEVER_SITES", "").split(","):
         if "=" in item:
             company, site = item.split("=", 1)
             lever_sites[company.strip()] = site.strip()
-    if lever_sites:
-        collectors.append(LeverCollector(lever_sites))
     workable_accounts = {}
     for item in args.workable or os.getenv("WORKABLE_ACCOUNTS", "").split(","):
         if "=" in item:
             company, account = item.split("=", 1)
             workable_accounts[company.strip()] = account.strip()
-    if workable_accounts:
-        collectors.append(WorkableCollector(workable_accounts))
     if args.command == "backfill":
         for kind, configured in (
             ("greenhouse", boards),
@@ -129,7 +120,33 @@ async def run(argv=None):
                 )
         print(json.dumps(results, ensure_ascii=False))
         return results
-    summary = await collect_once(store, collectors)
+    for kind, configured in (
+        ("greenhouse", boards),
+        ("lever", lever_sites),
+        ("workable", workable_accounts),
+    ):
+        if configured:
+            await store.register_source(kind, POLICY_DOCS[kind])
+        for company, token in configured.items():
+            await store.register_configured_board(kind, token, POLICY_DOCS[kind], company)
+    enabled_kinds = {name for name, _, enabled in await store.source_rows() if enabled}
+    enabled_boards = {name for name, _, enabled in await store.board_rows() if enabled}
+    permitted = []
+    if args.fixture:
+        permitted.append(FixtureCollector(args.fixture))
+    for kind, configured, collector_type in (
+        ("greenhouse", boards, GreenhouseCollector),
+        ("lever", lever_sites, LeverCollector),
+        ("workable", workable_accounts, WorkableCollector),
+    ):
+        accounts = {
+            company: token
+            for company, token in configured.items()
+            if kind in enabled_kinds and f"{kind}:{token}" in enabled_boards
+        }
+        if accounts:
+            permitted.append(collector_type(accounts))
+    summary = await collect_once(store, permitted)
     print(json.dumps(summary.__dict__, ensure_ascii=False))
     return summary
 
