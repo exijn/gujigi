@@ -140,6 +140,13 @@ class VerifiedCandidateCollector:
         for url in requested - found:
             source = candidate_sources[url]
             self.pending_discoveries[source] = self.pending_discoveries.get(source, 0) + 1
+            if self.store is not None:
+                reason = (
+                    "source policy unconfirmed"
+                    if source.startswith("candidate:")
+                    else "approved original board match unavailable"
+                )
+                await self.store.set_candidate_pending_reason(url, reason)
         if self.store is None:
             self.errors.extend(
                 "candidate not found on approved original board" for _ in requested - found

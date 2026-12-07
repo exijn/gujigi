@@ -271,6 +271,7 @@ async def test_new_board_candidate_is_persisted_and_requires_approval(tmp_path):
     assert await collector.collect() == []
     assert board_identity(url) == ("lever", "newcompany")
     assert (await store.pending_candidates())[0][3] == url
+    assert (await store.pending_candidates())[0][5] == "approved original board match unavailable"
     assert (
         "lever:newcompany",
         "DOCUMENTED_PUBLIC_API",
@@ -304,6 +305,7 @@ async def test_corporate_page_discovery_remains_pending_without_fetch(tmp_path):
     assert await collector.collect() == []
     assert (await store.pending_candidates())[0][3] == str(candidate.url)
     assert (await store.pending_candidates())[0][4] == "candidate:careers.example.com"
+    assert (await store.pending_candidates())[0][5] == "source policy unconfirmed"
 
 
 @pytest.mark.asyncio

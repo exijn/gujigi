@@ -771,6 +771,15 @@ class Store:
             )
             await db.commit()
 
+    async def set_candidate_pending_reason(self, url: str, reason: str):
+        async with self.connect() as db:
+            await db.execute(
+                "UPDATE candidate_queue SET reason=?,checked_at=CURRENT_TIMESTAMP "
+                "WHERE url=? AND status='PENDING'",
+                (reason[:300], url),
+            )
+            await db.commit()
+
     async def verify_queued_url(self, url: str):
         async with self.connect() as db:
             await db.execute(
