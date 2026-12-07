@@ -168,6 +168,7 @@ async def test_ai_daily_passes_are_bounded(monkeypatch, tmp_path):
 async def test_new_board_candidate_is_persisted_and_requires_approval(tmp_path):
     store = Store(tmp_path / "queue.db")
     await store.initialize()
+    await store.register_source("lever", "https://github.com/lever/postings-api")
     url = "https://jobs.lever.co/newcompany/12345678-1234-1234-1234-123456789abc"
     candidate = Candidate(company="New Company", title="Junior Backend", url=url)
     collector = VerifiedCandidateCollector([candidate], [], store)
@@ -185,6 +186,10 @@ async def test_new_board_candidate_is_persisted_and_requires_approval(tmp_path):
     assert not await store.source_deliverable("lever:newcompany")
     assert await store.approve_board("lever:newcompany", "https://github.com/lever/postings-api")
     assert await store.set_source_enabled("lever:newcompany", True)
+    assert await store.source_deliverable("lever:newcompany")
+    assert await store.set_source_enabled("lever", False)
+    assert not await store.source_deliverable("lever:newcompany")
+    assert await store.set_source_enabled("lever", True)
     assert await store.source_deliverable("lever:newcompany")
     assert not await store.source_deliverable("lever:unapproved")
     assert ("lever:newcompany", "newcompany", 1) in await store.board_rows()

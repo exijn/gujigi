@@ -729,9 +729,12 @@ class Store:
     async def source_deliverable(self, source: str) -> bool:
         async with self.connect() as db:
             rows = await db.execute_fetchall(
-                "SELECT 1 FROM sources WHERE name=? "
-                "AND policy_status='DOCUMENTED_PUBLIC_API' AND enabled=1 "
-                "AND board_token IS NOT NULL AND verification_status='VERIFIED' LIMIT 1",
+                "SELECT 1 FROM sources AS board JOIN sources AS kind "
+                "ON kind.name=substr(board.name,1,instr(board.name,':')-1) "
+                "WHERE board.name=? AND board.policy_status='DOCUMENTED_PUBLIC_API' "
+                "AND board.enabled=1 AND board.board_token IS NOT NULL "
+                "AND board.verification_status='VERIFIED' "
+                "AND kind.policy_status='DOCUMENTED_PUBLIC_API' AND kind.enabled=1 LIMIT 1",
                 (source,),
             )
             return bool(rows)
