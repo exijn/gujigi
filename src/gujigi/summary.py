@@ -123,6 +123,23 @@ def summary_embed(
         embed.add_field(
             name="원문 검증 대기 후보", value=f"{summary.candidate_pending}건", inline=False
         )
+    if any(
+        state not in {"DISABLED", "SKIPPED"}
+        for key, state in summary.collector_status.items()
+        if key.startswith("codex_")
+    ):
+        ai_line = (
+            f"후보 {summary.ai_discovered_candidates} · 고유 URL {summary.ai_unique_candidates} · "
+            f"원문 확인 {summary.ai_verified_postings} · 신규 적격 {summary.ai_new_eligible}\n"
+            f"새 게시판 {summary.ai_new_boards} · 검증 대기 {summary.candidate_pending} · "
+            f"실행 {summary.ai_duration_seconds:.1f}초"
+        )
+        if summary.ai_failure_reasons:
+            ai_line += "\n" + ", ".join(
+                f"{SOURCE_LABELS.get(key, key)}: {STATE_LABELS.get(reason, reason)}"
+                for key, reason in summary.ai_failure_reasons.items()
+            )
+        embed.add_field(name="Codex 웹 검색", value=safe(ai_line, 1024), inline=False)
     if summary.rejection_reasons:
         reasons = ", ".join(
             f"{safe(reason, 50)} {count}"

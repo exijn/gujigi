@@ -117,6 +117,29 @@ def test_unrelated_greenhouse_metadata_cannot_claim_employment():
     assert normalize_greenhouse("Example", "example", row).employment_type is None
 
 
+@pytest.mark.parametrize(
+    ("metadata_value", "expected"),
+    [
+        ("Professional Contractor", "계약직"),
+        ("Regular", "정규직"),
+        ("Internship", "일반 인턴"),
+    ],
+)
+def test_greenhouse_employment_metadata_values(metadata_value, expected):
+    row = {
+        "id": 2,
+        "absolute_url": "https://job-boards.greenhouse.io/example/jobs/2",
+        "title": "Software Engineer",
+        "content": "Build software services.",
+        "location": {"name": "Seoul"},
+        "metadata": [{"name": "Employment Type", "value": metadata_value}],
+    }
+    job = normalize_greenhouse("Example", "example", row)
+    assert job.employment_type == expected
+    if metadata_value == "Internship":
+        assert eligible(job) == (False, "internship without conversion")
+
+
 @pytest.mark.asyncio
 async def test_escaped_greenhouse_qa_automation_contract_is_collected(tmp_path):
     store = Store(tmp_path / "qa-automation.db")

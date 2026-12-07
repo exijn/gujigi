@@ -91,7 +91,7 @@ async def test_manual_collection_records_interruption(tmp_path, monkeypatch):
     await store.initialize()
     bot = GujigiBot(store, {}, 42, 5)
 
-    async def cancelled(_source):
+    async def cancelled(_source, *, trigger):
         raise asyncio.CancelledError
 
     monkeypatch.setattr(bot, "_collect_locked", cancelled)

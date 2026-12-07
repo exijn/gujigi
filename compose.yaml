@@ -21,7 +21,6 @@ services:
         max-size: "10m"
         max-file: "3"
   collector-worker:
-    profiles: ["codex"]
     build:
       context: .
       dockerfile: Dockerfile.worker

@@ -17,13 +17,60 @@ JOB_FILE = re.compile(r"^[0-9a-f]{32}\.json$")
 class Request(BaseModel):
     id: UUID
     expanded: bool = False
+    deep: bool = False
     keywords: list[str] = Field(default_factory=list, max_length=30)
 
 
 class Result(BaseModel):
     id: UUID
-    status: str = Field(pattern=r"^(SUCCESS|UNAVAILABLE|TIMEOUT|FAILED|INVALID)$")
+    status: str = Field(
+        pattern=r"^(SUCCESS|AUTH_REQUIRED|USAGE_LIMITED|WORKER_UNAVAILABLE|TIMEOUT|FAILED|INVALID)$"
+    )
     candidates: list[Candidate] = Field(max_length=30)
+    duration_seconds: float = 0.0
+    reason: str = ""
+
+
+class WorkerHealth(BaseModel):
+    checked_at: float
+    authenticated: bool
+
+
+def worker_health(root: Path) -> str:
+    path = root / "worker-status.json"
+    try:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > 1024:
+            return "WORKER_UNAVAILABLE"
+        health = WorkerHealth.model_validate_json(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return "WORKER_UNAVAILABLE"
+    if time.time() - health.checked_at > 120:
+        return "WORKER_UNAVAILABLE"
+    return "READY" if health.authenticated else "AUTH_REQUIRED"
+
+
+async def write_worker_health(root: Path, auth_directory: Path):
+    authenticated = False
+    if (auth_directory / "auth.json").is_file():
+        process = None
+        try:
+            process = await asyncio.create_subprocess_exec(
+                "codex",
+                "login",
+                "status",
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+            authenticated = await asyncio.wait_for(process.wait(), 10) == 0
+        except (OSError, TimeoutError):
+            if process is not None and process.returncode is None:
+                process.kill()
+                await process.wait()
+            authenticated = False
+    publish(
+        root / "worker-status.json",
+        WorkerHealth(checked_at=time.time(), authenticated=authenticated).model_dump_json(),
+    )
 
 
 def spool_paths(root: Path) -> tuple[Path, Path]:
@@ -71,10 +118,15 @@ def clean_stale(root: Path, *, max_age_seconds: int = 86_400) -> int:
 
 
 async def submit(
-    root: Path, *, expanded: bool = False, keywords: list[str] | None = None, timeout: float = 150
+    root: Path,
+    *,
+    expanded: bool = False,
+    deep: bool = False,
+    keywords: list[str] | None = None,
+    timeout: float = 150,
 ) -> Result:
     requests, results = spool_paths(root)
-    request = Request(id=uuid4(), expanded=expanded, keywords=(keywords or [])[:30])
+    request = Request(id=uuid4(), expanded=expanded, deep=deep, keywords=(keywords or [])[:30])
     request_path = requests / f"{request.id.hex}.json"
     result_path = results / f"{request.id.hex}.json"
     publish(request_path, request.model_dump_json())
@@ -113,21 +165,41 @@ async def process_once(root: Path, auth_directory: Path) -> int:
         if target.exists():
             continue
         try:
+            started = time.monotonic()
             status, candidates = await discover(
-                auth_directory, expanded=request.expanded, keywords=request.keywords
+                auth_directory,
+                expanded=request.expanded,
+                deep=request.deep,
+                keywords=request.keywords,
             )
         except Exception:  # noqa: BLE001 - worker failure becomes a recorded result
             status, candidates = "FAILED", []
-        result = Result(id=request.id, status=status, candidates=candidates)
+        result = Result(
+            id=request.id,
+            status=status,
+            candidates=candidates,
+            duration_seconds=round(time.monotonic() - started, 2),
+            reason=status if status != "SUCCESS" else "",
+        )
         if path.exists():
-            publish(target, result.model_dump_json())
+            payload = result.model_dump_json()
+            if len(payload.encode("utf-8")) > 64_000:
+                result = Result(
+                    id=request.id, status="INVALID", candidates=[], reason="result too large"
+                )
+                payload = result.model_dump_json()
+            publish(target, payload)
         path.unlink(missing_ok=True)
         processed += 1
     return processed
 
 
 async def run_worker(root: Path, auth_directory: Path) -> None:
+    last_health = 0.0
     while True:
+        if time.monotonic() - last_health >= 60:
+            await write_worker_health(root, auth_directory)
+            last_health = time.monotonic()
         clean_stale(root)
         await process_once(root, auth_directory)
         await asyncio.sleep(1)

@@ -18,7 +18,7 @@ class Settings(BaseSettings):
     greenhouse_boards: str = ""
     lever_sites: str = ""
     workable_accounts: str = ""
-    codex_enabled: bool = False
+    codex_enabled: bool = True
     codex_spool: Path = Path("/app/spool")
     log_level: str = "INFO"
 

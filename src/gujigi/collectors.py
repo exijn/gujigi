@@ -212,7 +212,15 @@ def normalize_greenhouse(company: str, board: str, row: dict) -> Job:
                 continue
             value = field.get("value")
             if isinstance(value, str):
-                employment = employment_from_text(title, f"Employment type: {value}")
+                named_type = value.strip().casefold()
+                if named_type in {"professional contractor", "contractor"}:
+                    employment = "\uacc4\uc57d\uc9c1"
+                elif named_type == "regular":
+                    employment = "\uc815\uaddc\uc9c1"
+                elif named_type == "internship":
+                    employment = "\uc77c\ubc18 \uc778\ud134"
+                else:
+                    employment = employment_from_text(title, f"Employment type: {value}")
             if employment:
                 break
     deadline = explicit_deadline(description)

@@ -40,7 +40,7 @@ docker compose stop gujigi
 
 SQLite는 Compose의 영속 볼륨에 저장합니다. 백업은 실행 중 DB 파일 복사 대신 SQLite Backup API를 사용합니다. 예: `docker compose exec gujigi gujigi backup --database /app/data/gujigi.db --target /app/data/backup-2026-12-04.db`. 백업 파일은 별도로 안전한 위치에 보관합니다. 복원할 때는 구직이 컨테이너를 중지하고 백업의 무결성과 대상 경로를 확인한 뒤, 새 데이터 볼륨으로 복원하여 먼저 오프라인에서 확인합니다.
 
-AI 검색 작업자는 선택형 `codex` Compose 프로필입니다. 봇에는 전용 인증 저장소가 마운트되지 않으며 작업자는 Discord 토큰과 운영 DB를 받지 않습니다. 공식 `codex login --device-auth` 절차를 작업자의 `/app/auth` 디렉터리에서 별도로 완료하고, 실제 구독 실행과 원문 재검증을 확인하기 전에는 `CODEX_ENABLED=false`로 유지합니다. AI가 찾은 회사 채용 URL은 후보 큐에 보존합니다. 새로운 Greenhouse·Lever·Workable 게시판은 비활성 제안으로 등록하고 소유자 승인·활성화 및 공식 원문 API 확인 후에만 발송할 수 있습니다.
+Codex 웹 검색은 기본 활성화되며 독립 작업자가 일반 `docker compose up -d`와 함께 시작됩니다. 필요하면 `CODEX_ENABLED=false`로 봇의 AI 검색을 끌 수 있습니다. 봇에는 전용 인증 저장소가 마운트되지 않으며 작업자는 Discord 토큰과 운영 DB를 받지 않습니다. 작업자의 전용 인증 저장소에서 공식 `codex login --device-auth`를 완료해야 실제 검색이 실행됩니다. 인증·사용 한도·작업자 장애는 일반 수집을 중단하지 않습니다. AI가 찾은 회사 채용 URL은 후보 큐에 보존합니다. 새로운 Greenhouse·Lever·Workable 게시판은 비활성 제안으로 등록하고 소유자 승인·활성화 및 공식 원문 API 확인 후에만 발송할 수 있습니다.
 
 Greenhouse·Lever·Workable의 문서화된 공개 읽기 API를 수집기로 등록했습니다. 플랫폼별 반복 수집 허용 여부가 불명확한 사이트와 SearXNG·Playwright는 활성화하지 않았습니다. 2026-12-07 운영 초기 백필은 7개 승인 게시판에서 127건 발견·116건 원문 확인, 새 적격 0건이었다. 기존 Palantir 적격 공고 1건과 Discord 메시지 ID는 유지됐다. Codex 구독 실행은 아직 확인되지 않았습니다. 자세한 수치와 정책은 [발견·검증 기록](docs/discovery-overhaul.md)에 있습니다.
 

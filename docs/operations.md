@@ -30,10 +30,10 @@ docker compose exec gujigi gujigi backup --database /app/data/gujigi.db --target
 선택형 작업자는 별도 인증이 완료되고 구독 기반 비대화형 검색이 실제로 검증된 경우에만 시작합니다.
 
 ```sh
-docker compose --profile codex run --rm --no-deps --entrypoint codex collector-worker login --device-auth
-docker compose --profile codex run --rm --no-deps --entrypoint codex collector-worker login status
-docker compose --profile codex up -d collector-worker
-docker compose --profile codex logs --tail=100 collector-worker
+docker compose run --rm --no-deps --entrypoint codex collector-worker login --device-auth
+docker compose run --rm --no-deps --entrypoint codex collector-worker login status
+docker compose up -d gujigi collector-worker
+docker compose logs --tail=100 collector-worker
 ```
 
 첫 명령은 전용 인증 볼륨에 공식 로그인 상태를 만듭니다. 사용자는 [Codex 인증 안내](https://learn.chatgpt.com/docs/auth?surface=cli)에 따라 ChatGPT 보안 설정에서 장치 코드 로그인을 허용한 뒤 CLI가 표시하는 공식 링크에서 일회용 코드를 입력합니다. 인증 파일이나 코드를 채팅에 붙여 넣지 않습니다. 두 번째 명령으로 인증 방식을 확인하고, 격리된 작업자의 실제 구독 검색 시험에 성공한 후에만 `CODEX_ENABLED=true`를 설정합니다. 다른 프로젝트의 인증 파일을 복사하지 않습니다. 인증 실패나 사용량 제한은 일반 수집을 중단시키지 않아야 합니다.

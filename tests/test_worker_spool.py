@@ -26,7 +26,7 @@ async def test_worker_contract_without_auth(tmp_path):
     await asyncio.sleep(0.05)
     assert await process_once(root, tmp_path / "missing-auth") == 1
     result = await task
-    assert result.status == "UNAVAILABLE"
+    assert result.status == "AUTH_REQUIRED"
     assert result.candidates == []
     requests, results = spool_paths(root)
     assert list(requests.iterdir()) == []

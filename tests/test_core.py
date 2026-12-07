@@ -110,7 +110,7 @@ async def test_store(tmp_path):
             "SELECT version FROM schema_migrations ORDER BY version"
         )
         columns = await db.execute_fetchall("PRAGMA table_info(sources)")
-        assert versions == [(1,), (2,), (3,), (4,), (5,), (6,), (7,), (8,), (9,)]
+        assert versions == [(1,), (2,), (3,), (4,), (5,), (6,), (7,), (8,), (9,), (10,)]
         assert {column[1] for column in columns} >= {
             "verified_at",
             "rate_limit_seconds",
@@ -677,7 +677,7 @@ def test_production_startup_rejects_missing_recruitment_boards(monkeypatch):
 @pytest.mark.asyncio
 async def test_codex_worker_is_unavailable_without_dedicated_auth(tmp_path):
     status, candidates = await discover(tmp_path)
-    assert (status, candidates) == ("UNAVAILABLE", [])
+    assert (status, candidates) == ("AUTH_REQUIRED", [])
     assert Discovery.model_validate({"candidates": []}).candidates == []
 
 

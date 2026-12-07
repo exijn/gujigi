@@ -146,11 +146,12 @@ async def test_ai_collector_clears_previous_run_errors():
 async def test_ai_daily_passes_are_bounded(monkeypatch, tmp_path):
     calls = []
 
-    async def fake_submit(_spool, *, expanded, keywords):
+    async def fake_submit(_spool, *, expanded, deep, keywords):
         calls.append(expanded)
         return SimpleNamespace(status="SUCCESS", candidates=[])
 
     monkeypatch.setattr("gujigi.bot.submit", fake_submit)
+    monkeypatch.setattr("gujigi.bot.worker_health", lambda _spool: "READY")
     store = Store(tmp_path / "ai.db")
     await store.initialize()
     bot = GujigiBot(store, {}, 42, None, codex_spool=Path(tmp_path))
@@ -160,6 +161,53 @@ async def test_ai_daily_passes_are_bounded(monkeypatch, tmp_path):
         assert calls == [False, True]
         assert summary.collector_status["codex_baseline"] == "SUCCESS"
         assert summary.collector_status["codex_expanded"] == "SUCCESS"
+    finally:
+        await bot.close()
+
+
+@pytest.mark.asyncio
+async def test_codex_daily_claim_survives_restart_and_source_only_skips(monkeypatch, tmp_path):
+    calls = []
+
+    async def fake_submit(_spool, *, expanded, deep, keywords):
+        calls.append(expanded)
+        return SimpleNamespace(status="SUCCESS", candidates=[])
+
+    monkeypatch.setattr("gujigi.bot.submit", fake_submit)
+    monkeypatch.setattr("gujigi.bot.worker_health", lambda _spool: "READY")
+    store = Store(tmp_path / "claims.db")
+    await store.initialize()
+    for _ in range(2):
+        bot = GujigiBot(store, {}, 42, None, codex_spool=tmp_path)
+        try:
+            summary = Summary()
+            await bot._ai_passes(summary, [])
+            assert summary.collector_status["codex_baseline"] == "SUCCESS"
+        finally:
+            await bot.close()
+    assert calls == [False, True]
+    bot = GujigiBot(store, {}, 42, None, codex_spool=tmp_path)
+    try:
+        await bot._ai_passes(Summary(), [], source="greenhouse")
+    finally:
+        await bot.close()
+    assert calls == [False, True]
+
+
+@pytest.mark.asyncio
+async def test_codex_auth_failure_is_persisted_without_retry(monkeypatch, tmp_path):
+    monkeypatch.setattr("gujigi.bot.worker_health", lambda _spool: "AUTH_REQUIRED")
+    store = Store(tmp_path / "auth.db")
+    await store.initialize()
+    bot = GujigiBot(store, {}, 42, None, codex_spool=tmp_path)
+    try:
+        first = Summary()
+        await bot._ai_passes(first, [])
+        second = Summary()
+        await bot._ai_passes(second, [])
+        assert first.collector_status["codex_baseline"] == "AUTH_REQUIRED"
+        assert second.collector_status["codex_baseline"] == "AUTH_REQUIRED"
+        assert await store.latest_codex_runs()
     finally:
         await bot.close()
 

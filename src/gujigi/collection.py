@@ -33,6 +33,13 @@ class Summary:
     source_metrics: dict[str, dict[str, int]] = field(default_factory=dict)
     collector_status: dict[str, str] = field(default_factory=dict)
     updated_ids: list[int] = field(default_factory=list)
+    ai_discovered_candidates: int = 0
+    ai_unique_candidates: int = 0
+    ai_verified_postings: int = 0
+    ai_new_eligible: int = 0
+    ai_new_boards: int = 0
+    ai_duration_seconds: float = 0.0
+    ai_failure_reasons: dict[str, str] = field(default_factory=dict)
 
 
 async def collect_once(store: Store, collectors) -> Summary:

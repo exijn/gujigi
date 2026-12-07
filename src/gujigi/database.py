@@ -206,6 +206,78 @@ class Store:
                 except Exception:
                     await db.rollback()
                     raise
+            versions = await db.execute_fetchall("SELECT MAX(version) FROM schema_migrations")
+            if versions[0][0] < 10:
+                await db.execute("BEGIN IMMEDIATE")
+                try:
+                    await db.execute(
+                        "CREATE TABLE codex_discovery_runs("
+                        "local_date TEXT NOT NULL, phase TEXT NOT NULL, trigger TEXT NOT NULL, "
+                        "deep INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL, "
+                        "candidates TEXT NOT NULL DEFAULT '[]', duration_seconds REAL NOT NULL DEFAULT 0, "
+                        "reason TEXT NOT NULL DEFAULT '', started_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, "
+                        "finished_at TEXT, PRIMARY KEY(local_date,phase))"
+                    )
+                    await db.execute("INSERT INTO schema_migrations(version) VALUES(10)")
+                    await db.commit()
+                except Exception:
+                    await db.rollback()
+                    raise
+
+    async def claim_codex_run(self, local_date: str, phase: str, trigger: str, deep: bool):
+        if phase not in {"baseline", "expanded"}:
+            raise ValueError("invalid Codex phase")
+        async with self.connect() as db:
+            cursor = await db.execute(
+                "INSERT OR IGNORE INTO codex_discovery_runs(local_date,phase,trigger,deep,status) "
+                "VALUES(?,?,?,?, 'RUNNING')",
+                (local_date, phase, trigger[:30], int(deep)),
+            )
+            await db.commit()
+            return cursor.rowcount == 1
+
+    async def finish_codex_run(
+        self,
+        local_date: str,
+        phase: str,
+        status: str,
+        candidates: str,
+        duration: float,
+        reason: str,
+    ):
+        async with self.connect() as db:
+            await db.execute(
+                "UPDATE codex_discovery_runs SET status=?,candidates=?,duration_seconds=?,"
+                "reason=?,finished_at=CURRENT_TIMESTAMP WHERE local_date=? AND phase=? "
+                "AND status='RUNNING'",
+                (status, candidates, duration, reason[:300], local_date, phase),
+            )
+            await db.commit()
+
+    async def codex_run(self, local_date: str, phase: str):
+        async with self.connect() as db:
+            rows = await db.execute_fetchall(
+                "SELECT status,candidates,duration_seconds,reason,deep FROM codex_discovery_runs "
+                "WHERE local_date=? AND phase=?",
+                (local_date, phase),
+            )
+            return rows[0] if rows else None
+
+    async def latest_codex_runs(self):
+        async with self.connect() as db:
+            return await db.execute_fetchall(
+                "SELECT local_date,phase,status,duration_seconds,reason FROM codex_discovery_runs "
+                "ORDER BY local_date DESC,phase LIMIT 2"
+            )
+
+    async def recover_stale_codex_runs(self):
+        async with self.connect() as db:
+            await db.execute(
+                "UPDATE codex_discovery_runs SET status='INTERRUPTED',"
+                "reason='worker or bot stopped before result',finished_at=CURRENT_TIMESTAMP "
+                "WHERE status='RUNNING' AND started_at < datetime('now','-20 minutes')"
+            )
+            await db.commit()
 
     async def save(self, job: Job) -> tuple[int, bool]:
         if not job.original_verified or job.verified_at is None:

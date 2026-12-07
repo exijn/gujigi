@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import time as time_module
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -22,7 +23,7 @@ from .models import Category
 from .schedule import KST as SCHEDULE_KST
 from .schedule import due_today, next_run
 from .summary import reconstruct_legacy_summary, summary_embed_from_payload, summary_payload
-from .worker_spool import submit
+from .worker_spool import submit, worker_health
 
 KST = ZoneInfo("Asia/Seoul")
 logger = logging.getLogger(__name__)
@@ -610,9 +611,20 @@ class GujigiBot(commands.Bot):
         )
         embed.add_field(
             name="AI 검색",
-            value="작업자 설정됨 · 인증 상태 미확인" if self.codex_spool else "비활성화",
+            value=(
+                STATE_LABELS.get(worker_health(self.codex_spool), "상태 확인 필요")
+                if self.codex_spool
+                else "비활성화"
+            ),
             inline=True,
         )
+        for local_date, phase, state, duration, reason in await self.store.latest_codex_runs():
+            embed.add_field(
+                name=f"Codex {('기본' if phase == 'baseline' else '추가')} 검색",
+                value=f"{local_date} · {STATE_LABELS.get(state, state)} · {duration:.1f}초"
+                + (f" · {reason[:70]}" if reason else ""),
+                inline=False,
+            )
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
     async def collect_command(self, interaction: discord.Interaction, source: str | None = None):
@@ -641,7 +653,9 @@ class GujigiBot(commands.Bot):
         async with self.run_lock:
             run_id = await self.store.start_manual_run() if manual else None
             try:
-                summary = await self._collect_locked(source)
+                summary = await self._collect_locked(
+                    source, trigger="manual" if manual else "daily"
+                )
             except asyncio.CancelledError:
                 if run_id is not None:
                     await self.store.finish_run(run_id, "INTERRUPTED", "{}")
@@ -658,7 +672,7 @@ class GujigiBot(commands.Bot):
                 )
             return summary
 
-    async def _collect_locked(self, source: str | None):
+    async def _collect_locked(self, source: str | None, *, trigger: str = "manual"):
         logger.info("collection started: source=%s", source or "all")
         enabled = {name for name, _, active in await self.store.source_rows() if active}
         board_rows = await self.store.board_rows()
@@ -712,7 +726,7 @@ class GujigiBot(commands.Bot):
             elif kind == "workable":
                 collectors.append(WorkableCollector({company: token}))
         summary = await collect_once(self.store, collectors)
-        await self._ai_passes(summary, collectors)
+        await self._ai_passes(summary, collectors, source=source, trigger=trigger)
         destinations = {
             category: self.channels_by_name[name] for category, name in DESTINATIONS.items()
         }
@@ -759,7 +773,11 @@ class GujigiBot(commands.Bot):
         except (discord.HTTPException, OSError, TimeoutError):
             logger.warning("operational Discord notice failed")
 
-    async def _ai_passes(self, summary, ordinary_collectors):
+    async def _ai_passes(self, summary, ordinary_collectors, *, source=None, trigger="manual"):
+        if source is not None:
+            summary.collector_status["codex_baseline"] = "SKIPPED"
+            summary.collector_status["codex_expanded"] = "SKIPPED"
+            return
         configured_ids = collector_source_ids(ordinary_collectors)
         enabled = {name for name, _, active in await self.store.source_rows() if active}
         board_labels = await self.store.board_labels()
@@ -770,23 +788,64 @@ class GujigiBot(commands.Bot):
         ordinary_new = summary.created
         ordinary_failed = bool(summary.failures)
         keywords = [word for _, word in await self.store.keywords()]
+        local_date = datetime.now(KST).date().isoformat()
+        await self.store.recover_stale_codex_runs()
         for expanded in (False, True):
             name = "codex_expanded" if expanded else "codex_baseline"
             if expanded and not (ordinary_new < 10 or ordinary_failed):
                 summary.collector_status[name] = "SKIPPED"
                 break
-            try:
-                result = await submit(self.codex_spool, expanded=expanded, keywords=keywords)
-            except (OSError, ValueError):
-                summary.collector_status[name] = "FAILED"
+            phase = "expanded" if expanded else "baseline"
+            cached = await self.store.codex_run(local_date, phase)
+            if cached is None and await self.store.claim_codex_run(
+                local_date, phase, trigger, not expanded and datetime.now(KST).weekday() == 6
+            ):
+                readiness = worker_health(self.codex_spool)
+                started = time_module.monotonic()
+                if readiness != "READY":
+                    status, candidates, reason = readiness, [], readiness
+                else:
+                    try:
+                        result = await submit(
+                            self.codex_spool,
+                            expanded=expanded,
+                            deep=not expanded and datetime.now(KST).weekday() == 6,
+                            keywords=keywords,
+                        )
+                        status, candidates = result.status, result.candidates
+                        reason = getattr(result, "reason", "")
+                    except (OSError, ValueError, TimeoutError) as exc:
+                        status, candidates, reason = "FAILED", [], type(exc).__name__
+                duration = round(time_module.monotonic() - started, 2)
+                payload = json.dumps([item.model_dump(mode="json") for item in candidates])
+                if len(payload.encode("utf-8")) > 64_000:
+                    status, payload, candidates, reason = "INVALID", "[]", [], "result too large"
+                await self.store.finish_codex_run(
+                    local_date, phase, status, payload, duration, reason
+                )
+                cached = await self.store.codex_run(local_date, phase)
+            if cached is None:
+                cached = await self.store.codex_run(local_date, phase)
+            status, candidate_payload, duration, reason, _deep = cached
+            summary.collector_status[name] = status
+            summary.ai_duration_seconds += duration
+            if status != "SUCCESS":
+                summary.ai_failure_reasons[name] = reason or status
                 summary.failures += 1
                 break
-            summary.collector_status[name] = result.status
-            if result.status != "SUCCESS":
-                summary.failures += 1
-                break
+            from .codex_worker import Candidate
+
+            candidates = [Candidate.model_validate(item) for item in json.loads(candidate_payload)]
+            summary.ai_discovered_candidates += len(candidates)
+            unique = set()
+            for item in candidates:
+                try:
+                    unique.add(candidate_url(str(item.url)))
+                except ValueError:
+                    pass
+            summary.ai_unique_candidates += len(unique)
             requested_boards = set()
-            for item in result.candidates:
+            for item in candidates:
                 try:
                     candidate_url(str(item.url))
                     identity = board_identity(str(item.url))
@@ -799,6 +858,8 @@ class GujigiBot(commands.Bot):
                 for item in ordinary_collectors
                 if collector_source_ids([item]) & requested_boards
             ]
+            known_boards = {row[0] for row in await self.store.board_rows()}
+            summary.ai_new_boards += len(requested_boards - known_boards)
             for name, token, active in await self.store.board_rows():
                 if (
                     name not in requested_boards
@@ -813,8 +874,10 @@ class GujigiBot(commands.Bot):
                 elif active and name.startswith("workable:"):
                     approved.append(WorkableCollector({board_labels.get(name, token): token}))
             verified = await collect_once(
-                self.store, [VerifiedCandidateCollector(result.candidates, approved, self.store)]
+                self.store, [VerifiedCandidateCollector(candidates, approved, self.store)]
             )
+            summary.ai_verified_postings += verified.verified
+            summary.ai_new_eligible += verified.created
             for field in (
                 "discovered",
                 "verified",
@@ -834,7 +897,7 @@ class GujigiBot(commands.Bot):
                 target = summary.source_metrics.setdefault(source_name, {})
                 for metric, count in counts.items():
                     target[metric] = target.get(metric, 0) + count
-            summary.collector_status[name] = verified.collector_status.get("codex", result.status)
+            summary.collector_status[name] = verified.collector_status.get("codex", status)
             summary.pending = verified.pending
 
     async def refresh_existing_presentation(self) -> bool:

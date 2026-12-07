@@ -5,7 +5,7 @@ import logging
 import os
 from pathlib import Path
 
-from .collection import collect_once
+from .collection import Summary, collect_once
 from .collectors import GreenhouseCollector, LeverCollector, WorkableCollector
 from .config import Settings
 from .database import POLICY_DOCS, Store
@@ -118,6 +118,28 @@ async def run(argv=None):
                 await store.mark_backfill_done(
                     name, json.dumps(result.__dict__, ensure_ascii=False)
                 )
+        settings = Settings()
+        if settings.codex_enabled and settings.codex_spool.is_dir() and not args.fixture:
+            from .bot import GujigiBot
+
+            ai_bot = GujigiBot(
+                store, {}, settings.owner_user_id or 0, None, codex_spool=settings.codex_spool
+            )
+            ai_summary = Summary(
+                created=sum(
+                    value.get("created", 0) for value in results.values() if isinstance(value, dict)
+                ),
+                failures=sum(
+                    value.get("failures", 0)
+                    for value in results.values()
+                    if isinstance(value, dict)
+                ),
+            )
+            try:
+                await ai_bot._ai_passes(ai_summary, [], trigger="backfill")
+            finally:
+                await ai_bot.close()
+            results["codex"] = ai_summary.__dict__
         print(json.dumps(results, ensure_ascii=False))
         return results
     for kind, configured in (
@@ -147,6 +169,17 @@ async def run(argv=None):
         if accounts:
             permitted.append(collector_type(accounts))
     summary = await collect_once(store, permitted)
+    settings = Settings()
+    if settings.codex_enabled and settings.codex_spool.is_dir() and not args.fixture:
+        from .bot import GujigiBot
+
+        ai_bot = GujigiBot(
+            store, {}, settings.owner_user_id or 0, None, codex_spool=settings.codex_spool
+        )
+        try:
+            await ai_bot._ai_passes(summary, permitted, trigger="manual")
+        finally:
+            await ai_bot.close()
     print(json.dumps(summary.__dict__, ensure_ascii=False))
     return summary
 
