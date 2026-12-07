@@ -31,11 +31,12 @@ docker compose exec gujigi gujigi backup --database /app/data/gujigi.db --target
 
 ```sh
 docker compose --profile codex run --rm --no-deps --entrypoint codex collector-worker login --device-auth
+docker compose --profile codex run --rm --no-deps --entrypoint codex collector-worker login status
 docker compose --profile codex up -d collector-worker
 docker compose --profile codex logs --tail=100 collector-worker
 ```
 
-첫 명령은 전용 인증 볼륨에 공식 로그인 상태를 만듭니다. 웹에 표시되는 코드는 사용자 본인이 공식 절차에서 입력해야 합니다. 다른 프로젝트의 인증 파일을 복사하지 않습니다. `CODEX_ENABLED=true`는 작업자가 실제 준비된 후에만 설정합니다. 인증 실패나 사용량 제한은 일반 수집을 중단시키지 않아야 합니다.
+첫 명령은 전용 인증 볼륨에 공식 로그인 상태를 만듭니다. 사용자는 [Codex 인증 안내](https://learn.chatgpt.com/docs/auth?surface=cli)에 따라 ChatGPT 보안 설정에서 장치 코드 로그인을 허용한 뒤 CLI가 표시하는 공식 링크에서 일회용 코드를 입력합니다. 인증 파일이나 코드를 채팅에 붙여 넣지 않습니다. 두 번째 명령으로 인증 방식을 확인하고, 격리된 작업자의 실제 구독 검색 시험에 성공한 후에만 `CODEX_ENABLED=true`를 설정합니다. 다른 프로젝트의 인증 파일을 복사하지 않습니다. 인증 실패나 사용량 제한은 일반 수집을 중단시키지 않아야 합니다.
 
 ## Discord 표시와 기존 메시지
 
