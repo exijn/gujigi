@@ -4,6 +4,7 @@
 | --- | --- | --- | --- |
 | Greenhouse Job Board API | [공식 문서](https://docs.greenhouse.io/job-board) | 문서화된 공개 GET 어댑터 | 확인된 기업 게시판 토큰만 수동 설정. 국내 적격 공고 확보가 적음 |
 | Lever Postings API | [공식 문서](https://github.com/lever/postings-api) | 문서화된 공개 GET 어댑터 | 확인된 기업 사이트 식별자만 수동 설정. 국내 적격 공고 확보가 적음 |
+| Workable 공개 채용 위젯 | [공식 도움말](https://help.workable.com/hc/en-us/articles/4903195036183-Troubleshooting-API-issues) | 승인된 기업 계정의 공개 위젯 수집 활성 | 현재 등록된 기업에서 적격 공고 확보가 적음 |
 | Ashby 공개 Job Postings API | [공식 문서](https://developers.ashbyhq.com/docs/public-job-posting-api) | 기술 검증용 어댑터, 운영 비활성 | 제3자 반복 수집 권한 미확인. 활성화 명령으로도 허용 상태를 우회할 수 없음 |
 | 당근 공식 채용 홈페이지 | [공식 공고](https://careers.daangn.com/jobs/role/8201152003/) | 수동 원문 검증, 자동 수집 비활성 | 채용전환형 백엔드 인턴 공고를 실제 확인했지만 반복 자동 수집 허용 정책과 공개 API는 미확인 |
 | 일반 채용 플랫폼 | 각 플랫폼 정책 확인 필요 | 직접 수집 비활성 | 공개 열람과 자동 수집 허용은 다름 |
