@@ -11,7 +11,7 @@ DEVOPS = re.compile(
     re.IGNORECASE,
 )
 PM = re.compile(
-    r"\b(?:technical |product |project )?(?:pm|po)\b|\uc11c\ube44\uc2a4 \uae30\ud68d|\ud504\ub85c\uc81d\ud2b8 \uad00\ub9ac",
+    r"\b(?:technical |product |project )?(?:pm|po)\b|\bproduct manager assistant\b|\bpma\b|\uc11c\ube44\uc2a4 \uae30\ud68d|\ud504\ub85c\uc81d\ud2b8 \uad00\ub9ac",
     re.IGNORECASE,
 )
 JUNIOR = re.compile(

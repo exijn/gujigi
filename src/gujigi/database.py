@@ -328,6 +328,10 @@ class Store:
                             job_id,
                         ),
                     )
+                    await db.execute(
+                        "UPDATE job_messages SET destination=? WHERE job_id=? AND state='PENDING'",
+                        (job.category.value if job.category else "OTHER", job_id),
+                    )
                 await db.execute(
                     "INSERT OR IGNORE INTO job_sources(job_id,source,external_id,url) VALUES(?,?,?,?)",
                     (job_id, job.source, job.external_id, str(job.url)),

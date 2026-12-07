@@ -17,7 +17,7 @@ from gujigi.database import Store
 from gujigi.delivery import deliver_pending
 from gujigi.discord_ui import posting_embed
 from gujigi.models import Category, Job
-from gujigi.policy import eligible, is_it_role, mandatory_degree, minimum_experience
+from gujigi.policy import classify, eligible, is_it_role, mandatory_degree, minimum_experience
 
 
 def test_greenhouse_rejects_cross_board_and_userinfo():
@@ -51,6 +51,32 @@ def test_non_engineering_roles_are_not_it_roles(title):
 @pytest.mark.parametrize("title", ["Backend Engineer", "주니어 개발자", "Product Manager"])
 def test_engineering_and_product_roles_remain_eligible_categories(title):
     assert is_it_role(title)
+
+
+def test_product_manager_assistant_uses_pm_channel():
+    assert classify("Product Manager Assistant (PMA)") == Category.PM
+
+
+@pytest.mark.asyncio
+async def test_pending_delivery_follows_corrected_category_without_duplicate(tmp_path):
+    store = Store(tmp_path / "jobs.db")
+    await store.initialize()
+    job = Job(
+        company="Example",
+        title="Product Manager Assistant (PMA)",
+        url="https://jobs.lever.co/example/abc",
+        source="lever:example",
+        external_id="abc",
+        category=Category.OTHER,
+        original_verified=True,
+        verified_at=datetime.now(UTC),
+    )
+    job_id, created = await store.save(job)
+    assert created
+    job.category = Category.PM
+    assert await store.save(job) == (job_id, False)
+    rows = await store.pending_messages()
+    assert [(row[0], row[1]) for row in rows] == [(job_id, "PM")]
 
 
 def test_experience_range_and_required_degree_are_mandatory():
