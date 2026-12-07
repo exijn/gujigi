@@ -183,6 +183,22 @@ def test_verified_degree_or_experience_alternative_is_not_truncated():
     assert not any(field.name == "원문 발췌" for field in embed.fields)
 
 
+def test_verified_mandatory_degree_paths_are_displayed_together():
+    job = Job(
+        company="Example",
+        title="Software Engineer",
+        url="https://example.com/jobs/qa",
+        source="greenhouse:example",
+        education_text="degree in computer science",
+        evidence=[
+            "Qualifications: Bachelor’s or Master’s degree in Computer Science, Engineering, or a related field."
+        ],
+    )
+    embed = posting_embed(job, 42)
+    education = next(field.value for field in embed.fields if field.name == "학력")
+    assert education.startswith("Bachelor’s or Master’s degree")
+
+
 def test_summary_embed_states_and_versioned_payload():
     summary = Summary(
         discovered=9,

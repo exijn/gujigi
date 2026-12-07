@@ -80,6 +80,41 @@ def role_responsibilities(description: str, sections: list[tuple[str, str]]) -> 
     return "\n".join(bullets)[:800] or None
 
 
+def greenhouse_evidence(description: str) -> list[str]:
+    """Retain role qualifications when a long company notice precedes them."""
+    evidence = [description[:2000]]
+    match = re.search(
+        r"\b(?:qualifications|requirements|what you(?:'|’)?ll need)\b|"
+        r"\ud544\uc218\s*\uc790\uaca9|\uc9c0\uc6d0\s*\uc790\uaca9",
+        description[2000:],
+        re.IGNORECASE,
+    )
+    if match:
+        start = 2000 + match.start()
+        evidence.append(description[start : start + 2000])
+    return evidence
+
+
+def greenhouse_role_responsibilities(description: str) -> str | None:
+    match = re.search(
+        r"\bwhat you(?:'|’)?ll do\b|\bcore responsibilities\b|"
+        r"\bkey responsibilities\b|\uc8fc\uc694\s*\uc5c5\ubb34|\ub2f4\ub2f9\s*\uc5c5\ubb34",
+        description,
+        re.IGNORECASE,
+    )
+    if match is None:
+        return None
+    tail = description[match.end() :]
+    end = re.search(
+        r"\bqualifications\b|\brequirements\b|\bnice to have\b|"
+        r"\uc790\uaca9\s*\uc694\uac74|\uc6b0\ub300\s*\uc0ac\ud56d",
+        tail,
+        re.IGNORECASE,
+    )
+    duties = (tail[: end.start()] if end else tail[:800]).strip(" :\n")
+    return duties[:800] or None
+
+
 def career_field_status(entry: bool, minimum: int | None) -> FieldStatus:
     if entry and minimum is not None and minimum >= 3:
         return FieldStatus.CONFLICT
@@ -221,6 +256,7 @@ def normalize_greenhouse(company: str, board: str, row: dict) -> Job:
             if employment:
                 break
     deadline = explicit_deadline(description)
+    role_text = greenhouse_role_responsibilities(description)
     return Job(
         company=company.strip(),
         title=title,
@@ -228,10 +264,11 @@ def normalize_greenhouse(company: str, board: str, row: dict) -> Job:
         source=f"greenhouse:{board}",
         external_id=str(row["id"]),
         location=location,
-        responsibilities=description[:500],
+        responsibilities=role_text or description[:500],
+        responsibilities_are_role_specific=bool(role_text),
         technologies=extract_technologies(description),
         business_type=business_type(description),
-        evidence=[description[:2000]],
+        evidence=greenhouse_evidence(description),
         entry_level=entry if entry else None,
         min_years=minimum,
         career_text="\uc2e0\uc785 \uac00\ub2a5"

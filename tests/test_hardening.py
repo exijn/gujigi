@@ -91,6 +91,42 @@ def test_experience_range_and_required_degree_are_mandatory():
     )
 
 
+def test_greenhouse_long_notice_does_not_hide_mandatory_degree():
+    row = {
+        "id": 123,
+        "title": "Software Engineer - Automation",
+        "absolute_url": "https://job-boards.greenhouse.io/example/jobs/123",
+        "content": (
+            "<p>Full-time. Recruitment notice. "
+            + "Company background. " * 160
+            + "</p><h2>Qualifications</h2><p>New graduate, or 1+ year of experience. "
+            "Bachelor’s or Master’s degree in Computer Science required.</p>"
+        ),
+        "location": {"name": "Seoul"},
+    }
+    job = normalize_greenhouse("Example", "example", row)
+    assert "Qualifications" in job.evidence[-1]
+    assert eligible(job)[0] is False
+    assert job.responsibilities_are_role_specific is False
+
+
+def test_greenhouse_role_section_excludes_long_company_notice():
+    row = {
+        "id": 123,
+        "title": "Backend Engineer",
+        "absolute_url": "https://job-boards.greenhouse.io/example/jobs/123",
+        "content": (
+            "<p>Recruitment fraud notice. Full-time.</p>"
+            "<h2>What You’ll Do</h2><p>Build backend APIs.</p>"
+            "<h2>Qualifications</h2><p>Entry-level applicants welcome.</p>"
+        ),
+        "location": {"name": "Seoul"},
+    }
+    job = normalize_greenhouse("Example", "example", row)
+    assert job.responsibilities_are_role_specific
+    assert job.responsibilities == "Build backend APIs."
+
+
 @pytest.mark.parametrize(
     ("title", "description", "expected"),
     [

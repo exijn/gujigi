@@ -52,6 +52,14 @@ def education_display(job: Job) -> str:
         )
         if match:
             return match.group().strip()
+        degree = re.search(
+            r"\b(?:bachelor(?:['’]s)?|master(?:['’]s)?)\s+or\s+"
+            r"(?:bachelor(?:['’]s)?|master(?:['’]s)?)\s+degree\s+in\s+[^.;\n]{5,90}",
+            evidence,
+            re.IGNORECASE,
+        )
+        if degree:
+            return degree.group().strip()
     return field_label(job.education_text, job.education_status)
 
 
