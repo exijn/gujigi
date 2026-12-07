@@ -283,10 +283,12 @@ def eligible(job: Job) -> tuple[bool, str]:
     if job.entry_level is False and job.min_years is None:
         return False, "entry level excluded"
     education = job.education_text or ""
-    if mandatory_degree(education) or (education and mandatory_degree(f"Required: {education}")):
+    if mandatory_degree(education):
         return False, "mandatory degree"
-    if mandatory_degree(" ".join(job.evidence)):
+    if job.evidence and mandatory_degree(" ".join(job.evidence)):
         return False, "mandatory degree in original text"
+    if not job.evidence and education and mandatory_degree(f"Required: {education}"):
+        return False, "mandatory degree"
     employment = (job.employment_type or "").casefold()
     if not employment:
         return False, "unverified employment type"

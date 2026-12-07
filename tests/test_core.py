@@ -60,7 +60,7 @@ def test_original_requirement_overrides_short_education_excerpt():
             )
         ],
     )
-    assert eligible(job) == (False, "mandatory degree")
+    assert eligible(job) == (False, "mandatory degree in original text")
 
 
 def test_mandatory_bachelors_or_masters_degree_is_excluded():
@@ -79,7 +79,25 @@ def test_mandatory_bachelors_or_masters_degree_is_excluded():
             )
         ],
     )
-    assert eligible(job) == (False, "mandatory degree")
+    assert eligible(job) == (False, "mandatory degree in original text")
+
+
+def test_degree_or_one_year_experience_remains_eligible():
+    job = Job(
+        company="Moloco",
+        title="QA Engineer (1-Year Contract)",
+        url="https://job-boards.greenhouse.io/moloco/jobs/8003052003",
+        source="greenhouse:moloco",
+        employment_type="Contract",
+        education_text="degree in computer science",
+        evidence=[
+            (
+                "Qualifications: Degree in Computer Science or at least one year of "
+                "software-testing experience. Design and build an automated testing framework."
+            )
+        ],
+    )
+    assert eligible(job) == (True, "eligible")
 
 
 @pytest.mark.asyncio
