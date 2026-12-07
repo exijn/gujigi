@@ -1,0 +1,58 @@
+# 국내 IT 채용 사이트 50곳 조사 장부
+
+2026-12-07 조사. 이 목록은 **수집 승인 목록이 아니다**. `공개 ATS`는 게시판 또는 공고를 확인한 곳이며, 회사별 원문 확인과 운영 활성화는 별도 절차다. `보류`는 사이트를 찾았지만 자동 반복 수집 권한이나 적격 공고가 확인되지 않은 곳이다. `재확인`은 과거 [국내 IT 채용 사이트 모음](https://github.com/hsh2438/careers)에 수록된 주소로, 현재 공고와 정책을 재검증하기 전까지 수집하지 않는다. 검색 엔진이나 제삼자 집계 사이트의 공고는 원문 검증의 대체물이 아니다.
+
+| 번호 | 회사 | 채용 사이트 | 조사 결과 |
+| ---: | --- | --- | --- |
+| 1 | GitLab | [Greenhouse](https://job-boards.greenhouse.io/gitlab) | 공개 ATS, 운영 승인 |
+| 2 | KRAFTON | [Greenhouse](https://job-boards.greenhouse.io/krafton) | 공개 ATS, 로컬 원문 시험 |
+| 3 | LG AI Research | [Greenhouse](https://job-boards.greenhouse.io/lgairesearch) | 공개 ATS, 로컬 원문 시험 |
+| 4 | Sonatus | [Greenhouse](https://job-boards.greenhouse.io/sonatus) | 공개 ATS, 고용 형태 불명 공고 보류 |
+| 5 | Commvault | [Greenhouse](https://job-boards.greenhouse.io/commvault) | 공개 ATS, 백엔드 공고의 고용 형태 불명 |
+| 6 | delight.ai | [Greenhouse](https://job-boards.greenhouse.io/get-delight) | 공개 ATS, 비전환 인턴 제외 |
+| 7 | Ultra Tendency | [Greenhouse](https://job-boards.greenhouse.io/ultratendency) | 공개 ATS, 경력 조건 검토 |
+| 8 | Telnyx | [Greenhouse](https://job-boards.greenhouse.io/telnyx54) | 공개 ATS, 로컬 원문 시험 |
+| 9 | Censys | [Greenhouse](https://job-boards.greenhouse.io/censys) | 공개 ATS, 한국 직무 확인 |
+| 10 | Loonshot Games | [Greenhouse](https://job-boards.greenhouse.io/loonshotgames) | 공개 ATS, 서버 직무 5년 이상 제외 |
+| 11 | Moloco | [Greenhouse](https://job-boards.greenhouse.io/moloco) | 공개 ATS, 서울 직무 확인 |
+| 12 | Anthropic | [Greenhouse](https://job-boards.greenhouse.io/anthropic) | 공개 ATS, 서울 사업 직무 확인 |
+| 13 | Seoul Robotics | [Greenhouse](https://job-boards.greenhouse.io/seoulrobotics) | 공개 ATS, 고용 형태 불명 공고 보류 |
+| 14 | Palantir | [Lever](https://jobs.lever.co/palantir) | 공개 ATS, 운영 승인·적격 1건 |
+| 15 | Xsolla | [Lever](https://jobs.lever.co/xsolla) | 공개 ATS, 서울 개발 직무 대부분 시니어 |
+| 16 | Gauss Labs | [Lever](https://jobs.lever.co/gausslabs) | 공개 ATS, 서울 소프트웨어 직무 학사 필수 |
+| 17 | Lunit | [Workable](https://apply.workable.com/lunit/) | 공개 ATS, 운영 승인 |
+| 18 | AIRS Medical | [Workable](https://apply.workable.com/airs-medical-inc/) | 공개 ATS, 운영 승인 |
+| 19 | LVIS | [Workable](https://apply.workable.com/lvis-team/) | 공개 ATS, 운영 승인; 학사 필수 제외 |
+| 20 | Quandela | [Workable](https://apply.workable.com/quandela/) | 공개 ATS, 서울 사무소 확인; 직무별 위치 재검증 필요 |
+| 21 | 콘텐츠웨이브 | [Ninehire](https://wavve.ninehire.site/rrecruit) | 보류, 회사별 API 키 필요 |
+| 22 | 휴이노 | [Ninehire](https://huinno.ninehire.site/) | 보류, 회사별 API 키 필요 |
+| 23 | 안랩클라우드메이트 | [Greeting](https://ahnlabcloudmate.career.greetinghr.com/ko/guide) | 보류, 회사별 API 키 필요 |
+| 24 | 당근 | [공식 채용](https://careers.daangn.com/jobs/) | 보류, 반복 수집 정책·원문 경로 미확인 |
+| 25 | 메가존클라우드 | [공식 채용](https://career.megazone.com/job_posting) | 보류, 신입 기술 직무 있으나 반복 수집 정책 미확인 |
+| 26 | NAVER | [공식 채용](https://recruit.navercorp.com/naver/recruitMain) | 재확인 |
+| 27 | 카카오 | [공식 채용](https://careers.kakao.com/jobs) | 재확인 |
+| 28 | 카카오엔터프라이즈 | [회사 사이트](https://www.kakaoenterprise.com/) | 재확인, 채용 목록 주소부터 재발견 필요 |
+| 29 | 카카오뱅크 | [공식 채용](https://recruit.kakaobank.com/jobs) | 사이트 확인, 반복 수집 정책 미확인 |
+| 30 | 우아한형제들 | [공식 채용](https://www.woowahan.com/#/recruit/tech) | 재확인 |
+| 31 | 라인플러스 | [공식 채용](https://recruit.linepluscorp.com/lineplus/career/list) | 재확인 |
+| 32 | NHN | [공식 채용](https://recruit.nhn.com/ent/index) | 재확인 |
+| 33 | 쿠팡 | [공식 채용](https://rocketyourcareer.kr.coupang.com/) | 재확인 |
+| 34 | 토스 | [공식 채용](https://toss.im/career) | 재확인 |
+| 35 | 쏘카 | [채용 사이트](https://socar.recruiter.co.kr/appsite/company/index) | 재확인 |
+| 36 | 컴투스 | [채용 사이트](https://com2us.recruiter.co.kr/appsite/company/index) | 재확인 |
+| 37 | 딜리버리히어로코리아 | [채용 사이트](https://deliveryhero.recruiter.co.kr/appsite/company/index) | 재확인, 회사 현황 포함 |
+| 38 | 뱅크샐러드 | [과거 채용 주소](https://rainist.com/recruit) | 재확인, 주소 변경 가능성 높음 |
+| 39 | 야놀자 | [과거 채용 주소](https://yanolja.in/recruitment/) | 재확인 |
+| 40 | 엔씨소프트 | [공식 채용](https://careers.ncsoft.com/) | 재확인 |
+| 41 | 넥슨 | [공식 채용](https://career.nexon.com/user/recruit/notice/noticeList?joinCorp=NX) | 재확인 |
+| 42 | 넷마블 | [과거 채용 주소](https://company.netmarble.com/rem/www/noticelist.jsp) | 재확인 |
+| 43 | 네오위즈 | [채용 사이트](https://neowiz.recruiter.co.kr/appsite/company/index) | 재확인 |
+| 44 | 이스트소프트 | [채용 사이트](https://estsoft.recruiter.co.kr/appsite/company/index) | 재확인 |
+| 45 | 이베이코리아 | [과거 채용 주소](https://ebaykorea.recruiter.co.kr/appsite/company/index) | 재확인, 회사 현황 포함 |
+| 46 | 티몬 | [과거 채용 주소](https://corp.tmon.co.kr/recruit/list/000) | 재확인, 회사 현황 포함 |
+| 47 | 인터파크 | [과거 채용 주소](https://interpark.recruiter.co.kr/appsite/company/index) | 재확인, 회사 현황 포함 |
+| 48 | 위메프 | [과거 채용 주소](https://recruit.wemakeprice.com/notice/list) | 재확인, 회사 현황 포함 |
+| 49 | 11번가 | [공식 채용](https://careers.11stcorp.com/home) | 재확인 |
+| 50 | 안랩 | [공식 채용](https://ahnlab.recruiter.co.kr/career/Recruiting_2026) | 회사 [공식 안내](https://company.ahnlab.com/kr/news/press_release_view.do?seqPressRelease=11270) 확인; 반복 수집 정책 미확인 |
+
+이 중 운영 승인·활성화는 1, 14, 17–19의 5곳뿐이다. Ninehire와 Greeting은 회사 워크스페이스별 키가 필요하므로 키 없는 공개 사이트를 자동 수집 API로 취급하지 않는다. 과거 주소와 기술적으로 접근 가능한 페이지는 수집 허가의 근거가 아니다.

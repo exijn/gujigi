@@ -160,15 +160,16 @@ class GujigiBot(commands.Bot):
     async def sources_list(self, interaction: discord.Interaction):
         if not await self.management_allowed(interaction):
             return
-        rows = await self.store.source_rows()
+        rows = await self.store.source_details()
         lines = [
-            f"{SOURCE_LABELS.get(name, '기타 수집원')}: "
+            f"{SOURCE_LABELS.get(name, safe(name, 80))}: "
             f"{'활성' if enabled else '비활성'} · "
-            f"{'문서화된 공개 API' if policy == 'DOCUMENTED_PUBLIC_API' else '정책 미확인'}"
-            for name, policy, enabled in rows
+            f"{'공개 API' if policy == 'DOCUMENTED_PUBLIC_API' else '정책 미확인'} · "
+            f"{safe(verification, 24)} · 근거 {safe(evidence, 120)}"
+            for name, policy, enabled, verification, evidence in rows
         ]
         await interaction.response.send_message(
-            embed=notice_embed("수집원", "\n".join(lines) or "설정된 수집원이 없습니다."),
+            embed=notice_embed("수집원", "\n".join(lines)[:3500] or "설정된 수집원이 없습니다."),
             ephemeral=True,
         )
 

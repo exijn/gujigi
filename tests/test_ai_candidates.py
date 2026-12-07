@@ -257,6 +257,21 @@ async def test_source_statistics_survive_reopen(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_source_details_show_pending_and_approved_evidence(tmp_path):
+    store = Store(tmp_path / "sources.db")
+    await store.initialize()
+    evidence = "https://docs.greenhouse.io/job-board"
+    await store.propose_board("greenhouse", "example", evidence)
+    assert ("greenhouse:example", "DOCUMENTED_PUBLIC_API", 0, "PENDING", evidence) in (
+        await store.source_details()
+    )
+    assert await store.approve_board("greenhouse:example", evidence)
+    assert ("greenhouse:example", "DOCUMENTED_PUBLIC_API", 0, "VERIFIED", evidence) in (
+        await store.source_details()
+    )
+
+
+@pytest.mark.asyncio
 async def test_backfill_progress_is_durable(tmp_path):
     path = tmp_path / "backfill.db"
     store = Store(path)

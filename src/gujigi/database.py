@@ -575,6 +575,14 @@ class Store:
                 "SELECT name,policy_status,enabled FROM sources ORDER BY name"
             )
 
+    async def source_details(self, limit: int = 30):
+        async with self.connect() as db:
+            return await db.execute_fetchall(
+                "SELECT name,policy_status,enabled,verification_status,evidence_url "
+                "FROM sources ORDER BY name LIMIT ?",
+                (limit,),
+            )
+
     async def queue_candidate(self, url: str, company: str, title: str, source_name: str | None):
         async with self.connect() as db:
             await db.execute(
