@@ -44,6 +44,25 @@ def test_education():
     assert not eligible(job)[0]
 
 
+def test_original_requirement_overrides_short_education_excerpt():
+    job = Job(
+        company="LVIS",
+        title="Backend Software Engineer",
+        url="https://apply.workable.com/j/D4917A0004",
+        source="workable:lvis-team",
+        employment_type="Full-time",
+        education_text="degree in Computer Science",
+        evidence=[
+            (
+                "Requirements Basic Qualifications 0–5 years of experience. Fresh graduates "
+                "are welcome. Bachelor's degree in Computer Science, Electrical Engineering, "
+                "or a related technical field. Preferred Qualifications AWS experience."
+            )
+        ],
+    )
+    assert eligible(job) == (False, "mandatory degree in original text")
+
+
 @pytest.mark.asyncio
 async def test_store(tmp_path):
     store = Store(tmp_path / "jobs.db")

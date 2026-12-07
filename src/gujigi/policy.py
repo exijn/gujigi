@@ -284,7 +284,7 @@ def eligible(job: Job) -> tuple[bool, str]:
     education = job.education_text or ""
     if mandatory_degree(education) or (education and mandatory_degree(f"Required: {education}")):
         return False, "mandatory degree"
-    if not education and mandatory_degree(" ".join(job.evidence)):
+    if mandatory_degree(" ".join(job.evidence)):
         return False, "mandatory degree in original text"
     employment = (job.employment_type or "").casefold()
     if not employment:

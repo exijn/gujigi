@@ -99,6 +99,30 @@ async def test_unapproved_source_never_reaches_discord(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_pending_posting_with_newly_recognized_mandatory_degree_is_not_sent(tmp_path):
+    store = Store(tmp_path / "ineligible-pending.db")
+    await store.initialize()
+    job = Job(
+        company="LVIS",
+        title="Backend Software Engineer",
+        url="https://apply.workable.com/j/D4917A0004",
+        source="fixture",
+        category=Category.BACKEND,
+        education_text="degree in Computer Science",
+        employment_type="Full-time",
+        evidence=["Requirements Basic Qualifications Bachelor's degree in Computer Science."],
+        original_verified=True,
+        verified_at=datetime.now(UTC),
+    )
+    job_id, _ = await store.save(job)
+    channel = Channel()
+    assert await deliver_pending(store, {"BACKEND": channel}, allow_fixture=True) == (0, 0)
+    assert channel.messages == []
+    assert await store.job(job_id) == job
+    assert await store.pending_messages() == []
+
+
+@pytest.mark.asyncio
 async def test_favorite_removal_clears_pending_delivery_atomically(tmp_path):
     store = Store(tmp_path / "favorites.db")
     await store.initialize()
