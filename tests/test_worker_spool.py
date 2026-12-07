@@ -99,7 +99,8 @@ async def test_codex_structured_result_and_secret_isolation(monkeypatch, tmp_pat
     assert "OPENAI_API_KEY" not in captured["env"]
     assert "--search" in captured["args"]
     assert "read-only" in captured["args"]
-    assert "at most six distinct current postings" in captured["args"][-1]
+    assert "Java/Kotlin/Spring" in captured["args"][-1]
+    assert "웹 검색 최대 3회" in captured["args"][-1]
 
 
 @pytest.mark.asyncio

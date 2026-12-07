@@ -133,6 +133,17 @@ def minimum_experience(description: str) -> int | None:
 
 def mandatory_degree(description: str) -> str | None:
     required = mandatory_text(description)
+    for match in re.finditer(
+        r"(?:\ucef4\ud4e8\ud130\uacf5\ud559|\uc18c\ud504\ud2b8\uc6e8\uc5b4\uacf5\ud559)"
+        r"\s*(?:\ub610\ub294\s*\uad00\ub828\s*\ud559\uacfc)?\ub97c?\s*\uc804\uacf5\ud55c\s*\ubd84",
+        required,
+    ):
+        after = required[match.end() : match.end() + 80]
+        if re.match(
+            r"\s*(?:\uc774\uac70\ub098|\ub610\ub294)\s*\uc774\uc5d0\s*\uc900\ud558\ub294", after
+        ):
+            continue
+        return match.group()
     if re.search(
         r"\b(?:required|requirements|qualifications|how do i know if the role is right for me)\b",
         required,

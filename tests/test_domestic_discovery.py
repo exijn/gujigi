@@ -1,0 +1,75 @@
+from collections import Counter
+from datetime import date, timedelta
+
+import pytest
+
+from gujigi.company_origin import ORIGIN_EVIDENCE, employer_origin
+from gujigi.discovery_plan import DEFAULT_WEIGHTS, QUERIES, parse_weights, search_plan
+from gujigi.geography import (
+    is_domestic_location,
+    metric_region,
+    posting_language,
+    regions_for_location,
+)
+
+
+@pytest.mark.parametrize(
+    ("location", "region"),
+    [
+        ("서울 강남구", "SEOUL"),
+        ("Pangyo, Seongnam", "GYEONGGI_INCHEON"),
+        ("경기 광주시", "GYEONGGI_INCHEON"),
+        ("광주광역시 광산구", "GWANGJU_JEONNAM"),
+        ("Gwangju Metropolitan City", "GWANGJU_JEONNAM"),
+        ("나주 혁신도시", "GWANGJU_JEONNAM"),
+        ("Busan, South Korea", "OTHER_KOREA"),
+        ("Remote within South Korea", "DOMESTIC_REMOTE"),
+        ("Gwangju", "UNKNOWN"),
+        ("South Korea", "UNKNOWN"),
+        ("Tokyo, Japan", "UNKNOWN"),
+        ("North Korea", "UNKNOWN"),
+        ("Seoul / Incheon", "MULTI_REGION"),
+    ],
+)
+def test_authoritative_location_region(location, region):
+    assert metric_region(location) == region
+
+
+def test_domestic_location_uses_posting_location_not_company_identity():
+    assert is_domestic_location("광주")
+    assert is_domestic_location("Seoul / Incheon")
+    assert not is_domestic_location("Tokyo, Japan")
+    assert not is_domestic_location("North Korea")
+    assert set(regions_for_location("서울 및 광주광역시")) == {"SEOUL", "GWANGJU_JEONNAM"}
+
+
+def test_language_is_independent_of_employer_nationality():
+    assert posting_language("백엔드 개발자", []) == "KOREAN"
+    assert posting_language("Backend Engineer", ["Design reliable services"]) == "ENGLISH"
+    assert posting_language("123", []) == "UNKNOWN"
+
+
+def test_company_origin_requires_source_specific_first_party_evidence():
+    assert employer_origin("greenhouse:krafton") == "DOMESTIC"
+    assert employer_origin("lever:palantir") == "INTERNATIONAL"
+    assert employer_origin("greenhouse:unknown") == "UNKNOWN"
+    assert all(evidence.startswith("https://") for _, evidence in ORIGIN_EVIDENCE.values())
+
+
+def test_region_search_plan_rotates_within_existing_pass_budget():
+    assert parse_weights(None) == DEFAULT_WEIGHTS
+    assert parse_weights("30,30,20,15,5") == (30, 30, 20, 15, 5)
+    with pytest.raises(ValueError):
+        parse_weights("50,50")
+    plans = [search_plan(date(2026, 12, day)) for day in range(1, 21)]
+    assert all(1 <= len(plan) <= 3 for plan in plans)
+    assert any("광주광역시" in " ".join(plan) for plan in plans)
+    assert any("판교" in " ".join(plan) for plan in plans)
+    assert any("서울" in " ".join(plan) for plan in plans)
+    assert search_plan(date(2026, 12, 7), expanded=True) != search_plan(date(2026, 12, 7))
+    allocation = Counter(
+        next(region for region, queries in QUERIES.items() if query in queries)
+        for offset in range(20)
+        for query in search_plan(date(2026, 12, 8) + timedelta(days=offset))
+    )
+    assert tuple(allocation[region] for region in QUERIES) == (21, 18, 12, 6, 3)

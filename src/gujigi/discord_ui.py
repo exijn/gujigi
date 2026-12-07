@@ -1,5 +1,7 @@
 """Compact Discord presentation for verified recruitment postings."""
 
+import re
+
 import discord
 
 from .display import (
@@ -39,6 +41,20 @@ def safe(value: str | None, limit: int = 1024) -> str:
     return excerpt.rstrip() + "…"
 
 
+def education_display(job: Job) -> str:
+    """Keep a verified degree-or-experience alternative together in the embed."""
+    for evidence in job.evidence:
+        match = re.search(
+            r"\bdegree in [^.;\n]{3,65}?\s+or\s+(?:at least\s+)?"
+            r"(?:one|two|1|2)\s+years?\s+of\s+[^.;\n]{3,65}?experience\b",
+            evidence,
+            re.IGNORECASE,
+        )
+        if match:
+            return match.group().strip()
+    return field_label(job.education_text, job.education_status)
+
+
 def posting_embed(job: Job, job_id: int) -> discord.Embed:
     category = CATEGORY_LABELS[job.category or Category.OTHER]
     status = STATUS_LABELS[job.status]
@@ -55,7 +71,7 @@ def posting_embed(job: Job, job_id: int) -> discord.Embed:
         ("근무 지역", job.location or "미확인"),
         ("고용 형태", field_label(job.employment_type, job.employment_status)),
         ("경력", field_label(job.career_text, job.career_status)),
-        ("학력", field_label(job.education_text, job.education_status)),
+        ("학력", education_display(job)),
         ("마감일", korean_date(job.deadline) if job.deadline else "미명시"),
         ("연봉", job.salary or "미명시"),
     ]
@@ -65,9 +81,8 @@ def posting_embed(job: Job, job_id: int) -> discord.Embed:
         embed.add_field(
             name="기술 스택", value=safe(", ".join(job.technologies), 350), inline=False
         )
-    if job.responsibilities:
-        label = "주요 업무" if job.responsibilities_are_role_specific else "원문 발췌"
-        embed.add_field(name=label, value=safe(job.responsibilities, 450), inline=False)
+    if job.responsibilities and job.responsibilities_are_role_specific:
+        embed.add_field(name="주요 업무", value=safe(job.responsibilities, 450), inline=False)
     extras = []
     if job.business_type and job.business_type != "UNKNOWN":
         extras.append(f"업무 유형: {safe(job.business_type, 100)}")

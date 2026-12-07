@@ -634,7 +634,10 @@ class GujigiBot(commands.Bot):
         if self.run_lock.locked():
             await interaction.followup.send("수집이 이미 실행 중입니다.", ephemeral=True)
             return
-        if source and source not in {"greenhouse", "lever", "workable"}:
+        known_sources = {"greenhouse", "lever", "workable"} | {
+            name for name, _, enabled in await self.store.board_rows() if enabled
+        }
+        if source and source not in known_sources:
             await interaction.followup.send("알 수 없는 수집원입니다.", ephemeral=True)
             return
         summary = await self.collect(source, manual=True)
@@ -678,27 +681,36 @@ class GujigiBot(commands.Bot):
         board_rows = await self.store.board_rows()
         enabled_boards = {name for name, _, active in board_rows if active}
         collectors = []
-        if "greenhouse" in enabled and source in (None, "greenhouse"):
+        if "greenhouse" in enabled and (
+            source in (None, "greenhouse") or (source or "").startswith("greenhouse:")
+        ):
             boards = {
                 company: token
                 for company, token in self.boards.items()
                 if f"greenhouse:{token}" in enabled_boards
+                and source in (None, "greenhouse", f"greenhouse:{token}")
             }
             if boards:
                 collectors.append(GreenhouseCollector(boards))
-        if "lever" in enabled and source in (None, "lever"):
+        if "lever" in enabled and (
+            source in (None, "lever") or (source or "").startswith("lever:")
+        ):
             sites = {
                 company: token
                 for company, token in self.lever_sites.items()
                 if f"lever:{token}" in enabled_boards
+                and source in (None, "lever", f"lever:{token}")
             }
             if sites:
                 collectors.append(LeverCollector(sites))
-        if "workable" in enabled and source in (None, "workable"):
+        if "workable" in enabled and (
+            source in (None, "workable") or (source or "").startswith("workable:")
+        ):
             accounts = {
                 company: token
                 for company, token in self.workable_accounts.items()
                 if f"workable:{token}" in enabled_boards
+                and source in (None, "workable", f"workable:{token}")
             }
             if accounts:
                 collectors.append(WorkableCollector(accounts))
@@ -716,7 +728,7 @@ class GujigiBot(commands.Bot):
             if not active:
                 continue
             kind = name.split(":", 1)[0]
-            if source not in (None, kind):
+            if source not in (None, kind, name):
                 continue
             company = board_labels.get(name, token)
             if kind == "greenhouse":
@@ -880,6 +892,15 @@ class GujigiBot(commands.Bot):
             )
             summary.ai_verified_postings += verified.verified
             summary.ai_new_eligible += verified.created
+            for field in (
+                "region_verified",
+                "region_eligible",
+                "posting_languages",
+                "employer_origins",
+            ):
+                target = getattr(summary, field)
+                for key, count in getattr(verified, field).items():
+                    target[key] = target.get(key, 0) + count
             for field in (
                 "discovered",
                 "verified",

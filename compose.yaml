@@ -25,6 +25,8 @@ services:
       context: .
       dockerfile: Dockerfile.worker
     restart: unless-stopped
+    environment:
+      CODEX_REGION_WEIGHTS: ${CODEX_REGION_WEIGHTS:-35,30,20,10,5}
     volumes:
       - gujigi-spool:/app/spool
       - gujigi-codex-auth:/app/auth

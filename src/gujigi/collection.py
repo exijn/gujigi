@@ -5,7 +5,9 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from time import monotonic
 
+from .company_origin import employer_origin
 from .database import Store
+from .geography import metric_region, posting_language
 from .models import Category, FieldStatus, Job, RecruitmentStatus
 from .policy import classify, eligible, is_excluded_role, is_it_role, matches_keyword
 from .schedule import KST
@@ -40,6 +42,10 @@ class Summary:
     ai_new_boards: int = 0
     ai_duration_seconds: float = 0.0
     ai_failure_reasons: dict[str, str] = field(default_factory=dict)
+    region_verified: dict[str, int] = field(default_factory=dict)
+    region_eligible: dict[str, int] = field(default_factory=dict)
+    posting_languages: dict[str, int] = field(default_factory=dict)
+    employer_origins: dict[str, int] = field(default_factory=dict)
 
 
 async def collect_once(store: Store, collectors) -> Summary:
@@ -97,6 +103,12 @@ async def collect_once(store: Store, collectors) -> Summary:
                 continue
             summary.verified += 1
             metrics["verified"] = metrics.get("verified", 0) + 1
+            region = metric_region(job.location)
+            summary.region_verified[region] = summary.region_verified.get(region, 0) + 1
+            language = posting_language(job.title, job.evidence)
+            summary.posting_languages[language] = summary.posting_languages.get(language, 0) + 1
+            origin = employer_origin(job.source)
+            summary.employer_origins[origin] = summary.employer_origins.get(origin, 0) + 1
             if await store.candidate_rejected(str(job.url)):
                 summary.rejected += 1
                 reject("owner_rejected_candidate")
@@ -132,6 +144,10 @@ async def collect_once(store: Store, collectors) -> Summary:
             if not job.location:
                 summary.invalid += 1
                 reject("missing_location", invalid=True)
+                continue
+            if job.min_years is not None and job.min_years >= 3:
+                summary.rejected += 1
+                reject("minimum career exceeds two years")
                 continue
             if job.education_status in {FieldStatus.UNPARSED, FieldStatus.CONFLICT}:
                 summary.invalid += 1
@@ -175,6 +191,7 @@ async def collect_once(store: Store, collectors) -> Summary:
                 continue
             summary.eligible += 1
             metrics["eligible"] = metrics.get("eligible", 0) + 1
+            summary.region_eligible[region] = summary.region_eligible.get(region, 0) + 1
             try:
                 _, created = await store.save(job)
             except (OSError, ValueError, TypeError, sqlite3.Error):

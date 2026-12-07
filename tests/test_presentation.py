@@ -147,7 +147,7 @@ def test_missing_vs_unparsed_and_long_untrusted_content():
     assert all(len(field.value) <= 1024 for field in embed.fields)
     assert "@everyone" not in str(embed.to_dict())
     assert "@here" not in str(embed.to_dict())
-    assert any(field.name == "원문 발췌" for field in embed.fields)
+    assert not any(field.name == "원문 발췌" for field in embed.fields)
 
 
 def test_labeled_role_section_avoids_company_introduction():
@@ -159,6 +159,28 @@ def test_labeled_role_section_avoids_company_introduction():
     assert result == "• Design APIs\n• Operate services"
     assert role_responsibilities("Company introduction only", []) is None
     assert role_responsibilities("Intro", [("What We Require", "Degree required")]) is None
+
+
+def test_verified_degree_or_experience_alternative_is_not_truncated():
+    job = Job(
+        company="Example",
+        title="QA Engineer",
+        url="https://example.com/jobs/qa",
+        source="greenhouse:example",
+        education_text="degree in computer science",
+        education_status=FieldStatus.PRESENT,
+        evidence=[
+            (
+                "Qualifications: Degree in Computer Science or at least one year of "
+                "software-testing experience."
+            )
+        ],
+        responsibilities="Generic corporate introduction and fraud warning",
+    )
+    embed = posting_embed(job, 42)
+    education = next(field.value for field in embed.fields if field.name == "학력")
+    assert "or at least one year of software-testing experience" in education
+    assert not any(field.name == "원문 발췌" for field in embed.fields)
 
 
 def test_summary_embed_states_and_versioned_payload():

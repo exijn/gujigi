@@ -57,6 +57,12 @@ def test_experience_range_and_required_degree_are_mandatory():
     assert minimum_experience("3-5 years of professional experience") == 3
     assert minimum_experience("경력 3~5년") == 3
     assert mandatory_degree("Required: Bachelor's degree in engineering") is not None
+    assert (
+        mandatory_degree(
+            "\ucef4\ud4e8\ud130\uacf5\ud559 \ub610\ub294 \uad00\ub828 \ud559\uacfc\ub97c \uc804\uacf5\ud55c \ubd84"
+        )
+        is not None
+    )
 
 
 @pytest.mark.parametrize(
@@ -316,6 +322,39 @@ async def test_lever_required_list_excludes_mandatory_engineering_degree():
 
 
 @pytest.mark.asyncio
+async def test_lever_korean_required_major_is_not_lost_in_role_section():
+    def respond(request):
+        return httpx.Response(
+            200,
+            json=[
+                {
+                    "id": "abc",
+                    "text": "Software Engineer",
+                    "hostedUrl": "https://jobs.lever.co/example/abc",
+                    "description": "<p>Build software for customers.</p>",
+                    "lists": [
+                        {
+                            "text": "\uc5b4\ub5a4 \uc5c5\ubb34\ub97c \ub2f4\ub2f9\ud558\ub098\uc694?",
+                            "content": "<li>Develop backend services.</li>",
+                        },
+                        {
+                            "text": "\uc774\ub7f0 \uc0ac\ub78c\uacfc \ud568\uaed8 \ud558\uace0 \uc2f6\uc2b5\ub2c8\ub2e4",
+                            "content": "<li>\ucef4\ud4e8\ud130\uacf5\ud559 \ub610\ub294 \uad00\ub828 \ud559\uacfc\ub97c \uc804\uacf5\ud55c \ubd84</li>",
+                        },
+                    ],
+                    "categories": {"location": "Seoul", "commitment": "Full-time"},
+                }
+            ],
+        )
+
+    jobs = await LeverCollector(
+        {"Example": "example"}, transport=httpx.MockTransport(respond)
+    ).collect()
+    assert len(jobs) == 1
+    assert eligible(jobs[0]) == (False, "mandatory degree")
+
+
+@pytest.mark.asyncio
 async def test_uncertain_delivery_history_failure_keeps_record(tmp_path):
     store = Store(tmp_path / "jobs.db")
     await store.initialize()
@@ -415,3 +454,49 @@ def test_embed_stays_within_discord_total_limit():
     assert len(embed) <= 6000
     assert all(len(field.value) <= 1024 for field in embed.fields)
     assert "@everyone" not in str(embed.to_dict())
+
+
+@pytest.mark.asyncio
+async def test_lever_korean_required_career_and_conversion_intern(tmp_path):
+    def row(identity, title, commitment, requirement):
+        return {
+            "id": identity,
+            "text": title,
+            "hostedUrl": f"https://jobs.lever.co/example/{identity}",
+            "descriptionPlain": "서울에서 제품을 개발합니다.",
+            "categories": {"location": "Gangnam District, Seoul", "commitment": commitment},
+            "lists": [
+                {"text": "어떤 업무를 담당하나요?", "content": "<li>API를 설계합니다</li>"},
+                {"text": "어떤 경력과 역량이 필요한가요?", "content": requirement},
+            ],
+        }
+
+    def respond(request):
+        return httpx.Response(
+            200,
+            json=[
+                row("senior", "DevOps Engineer", "시니어/정규직", "Kubernetes 운영 경험"),
+                row(
+                    "five", "Software Engineer", "주니어/시니어/정규직", "백엔드 개발 경력 5년 이상"
+                ),
+                row(
+                    "intern",
+                    "Product Manager Assistant",
+                    "신입/인턴",
+                    "3개월 후 평가를 거쳐 정규직 전환을 검토합니다",
+                ),
+            ],
+        )
+
+    collector = LeverCollector({"Example": "example"}, transport=httpx.MockTransport(respond))
+    jobs = await collector.collect()
+    assert jobs[0].entry_level is False
+    assert jobs[1].min_years == 5
+    assert jobs[2].employment_type == "채용연계형 인턴"
+    assert jobs[0].responsibilities_are_role_specific
+    store = Store(tmp_path / "korean-lever.db")
+    await store.initialize()
+    summary = await collect_once(store, [collector])
+    assert summary.rejection_reasons["minimum career exceeds two years"] == 1
+    assert summary.rejection_reasons["entry level excluded"] == 1
+    assert summary.eligible == 1

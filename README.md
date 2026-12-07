@@ -22,7 +22,7 @@ uv run gujigi collect --database data/local.db --board GitLab=gitlab
 
 기존 서버에 OVERVIEW 카테고리의 수집-요약·즐겨찾기, JOB LISTINGS 카테고리의 백엔드·주니어-개발·데브옵스·pm-기획·기타-개발, SYSTEM 카테고리의 봇-관리·수집-로그 채널이 있어야 합니다. 카테고리 이름의 이모지 접두사를 허용합니다. 채널은 이름과 카테고리로 자동 확인하며 잘못되거나 중복되면 시작하지 않습니다.
 
-관리 명령은 봇-관리 채널의 소유자만 사용할 수 있습니다. `/collect`, `/status`, `/stats`, `/keywords list|add|remove`, `/sources list|approve|enable|disable|label|stats`, `/candidates list|reject`, `/settings show|time`, `/help`를 등록합니다.
+관리 명령은 봇-관리 채널의 소유자만 사용할 수 있습니다. `/collect`, `/status`, `/stats`, `/keywords list|add|remove`, `/sources list|approve|enable|disable|label|stats`, `/candidates list|reject`, `/settings show|time`, `/help`를 등록합니다. `/collect source:lever:zoyi`처럼 승인된 게시판 하나만 지정하면 해당 게시판만 수집하며 Codex 검색은 건너뜁니다.
 
 ## 운영
 
@@ -42,6 +42,6 @@ SQLite는 Compose의 영속 볼륨에 저장합니다. 백업은 실행 중 DB �
 
 Codex 웹 검색은 기본 활성화되며 독립 작업자가 일반 `docker compose up -d`와 함께 시작됩니다. 필요하면 `CODEX_ENABLED=false`로 봇의 AI 검색을 끌 수 있습니다. 봇에는 전용 인증 저장소가 마운트되지 않으며 작업자는 Discord 토큰과 운영 DB를 받지 않습니다. 작업자의 전용 인증 저장소에서 공식 `codex login --device-auth`를 완료해야 실제 검색이 실행됩니다. 인증·사용 한도·작업자 장애는 일반 수집을 중단하지 않습니다. AI가 찾은 회사 채용 URL은 후보 큐에 보존합니다. 새로운 Greenhouse·Lever·Workable 게시판은 비활성 제안으로 등록하고 소유자 승인·활성화 및 공식 원문 API 확인 후에만 발송할 수 있습니다.
 
-Greenhouse·Lever·Workable의 문서화된 공개 읽기 API를 수집기로 등록했습니다. 플랫폼별 반복 수집 허용 여부가 불명확한 사이트와 SearXNG·Playwright는 활성화하지 않았습니다. 2026-12-07 운영 초기 백필은 7개 승인 게시판에서 127건 발견·116건 원문 확인, 새 적격 0건이었다. 기존 Palantir 적격 공고 1건과 Discord 메시지 ID는 유지됐다. Codex 구독 실행은 아직 확인되지 않았습니다. 자세한 수치와 정책은 [발견·검증 기록](docs/discovery-overhaul.md)에 있습니다.
+Greenhouse·Lever·Workable의 문서화된 공개 읽기 API를 수집기로 등록했습니다. 플랫폼별 반복 수집 허용 여부가 불명확한 사이트와 SearXNG·Playwright는 활성화하지 않았습니다. 2026-12-08 운영 일일 수집에서는 Codex 기본·조건부 추가 구독 웹 탐색이 실제 성공해 고유 후보 7건을 검증 대기열에 저장했습니다. 원문·정책 검증을 마친 AI 공고는 0건이므로 발송하지 않았습니다. 자세한 수치와 정책은 [발견·검증 기록](docs/discovery-overhaul.md)과 [국내 채용 발견 전환 기록](docs/domestic-discovery.md)에 있습니다.
 
 자세한 구조, 수집원 근거, 운영 절차는 [구조](docs/architecture.md), [수집원](docs/sources.md), [운영](docs/operations.md)에 정리했습니다. Ashby 공개 API에서는 적격 후보를 확인했지만 제3자 반복 수집 권한이 확인되지 않아 운영 발송 대상이 아닙니다.

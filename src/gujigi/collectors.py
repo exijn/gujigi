@@ -9,6 +9,7 @@ from uuid import UUID
 
 import httpx
 
+from .geography import is_domestic_location
 from .models import FieldStatus, Job, RecruitmentStatus
 from .policy import (
     business_type,
@@ -20,10 +21,6 @@ from .policy import (
 from .schedule import KST
 
 BOARD = re.compile(r"^[a-zA-Z0-9-]{1,80}$")
-KOREA = re.compile(
-    r"seoul|korea|\ubd80\uc0b0|\uc11c\uc6b8|\uacbd\uae30|\uc778\ucc9c|\ub300\uc804|\ub300\uad6c|\uad11\uc8fc|\uc6b8\uc0b0|\uc138\uc885|\uc81c\uc8fc|\uac15\uc6d0|\ucda9\ubd81|\ucda9\ub0a8|\uc804\ubd81|\uc804\ub0a8|\uacbd\ubd81|\uacbd\ub0a8",
-    re.IGNORECASE,
-)
 DEADLINE = re.compile(
     r"(?:\uc9c0\uc6d0\s*\ub9c8\uac10(?:\uc77c)?|\uc811\uc218\s*\ub9c8\uac10(?:\uc77c)?|"
     r"\uc11c\ub958\s*\ub9c8\uac10(?:\uc77c)?|application deadline|apply by)"
@@ -49,7 +46,7 @@ def plain(html: str) -> str:
 
 ROLE_HEADING = re.compile(
     r"core responsibilities|key responsibilities|^responsibilities$|"
-    r"what you(?:'|’)?ll do|담당 업무|주요 업무",
+    r"what you(?:'|’)?ll do|담당 업무|주요 업무|어떤 업무를 담당하나요",
     re.IGNORECASE,
 )
 
@@ -292,7 +289,7 @@ class GreenhouseCollector:
                     )
                     for row in data.get("jobs", []):
                         location = str((row.get("location") or {}).get("name") or "")
-                        if not KOREA.search(location):
+                        if not is_domestic_location(location):
                             continue
                         try:
                             jobs.append(normalize_greenhouse(company, board, row))
@@ -345,7 +342,7 @@ class LeverCollector:
                     for row in data:
                         categories = row.get("categories") or {}
                         location = str(categories.get("location") or "")
-                        if not KOREA.search(location):
+                        if not is_domestic_location(location):
                             continue
                         url = row.get("hostedUrl") or ""
                         parsed = urlsplit(url)
@@ -389,24 +386,32 @@ class LeverCollector:
                             )
                             continue
                         commitment = str(categories.get("commitment") or "")
-                        entry = bool(
-                            re.search(
-                                r"\uc2e0\uc785|entry.level|new graduate|junior",
-                                row["text"],
-                                re.IGNORECASE,
+                        senior_only = bool(
+                            "시니어" in commitment
+                            and not re.search(r"신입|주니어|경력무관", commitment)
+                        )
+                        entry = (
+                            bool(
+                                re.search(
+                                    r"\uc2e0\uc785|\uc8fc\ub2c8\uc5b4|entry.level|new graduate|junior",
+                                    row["text"],
+                                    re.IGNORECASE,
+                                )
+                                or re.search(r"신입|주니어|경력무관", commitment)
+                                or re.search(
+                                    r"open to new graduates|entry.level applicants|"
+                                    r"\uc2e0\uc785 \uc9c0\uc6d0 \uac00\ub2a5",
+                                    description,
+                                    re.IGNORECASE,
+                                )
                             )
-                            or re.search(
-                                r"open to new graduates|entry.level applicants|"
-                                r"\uc2e0\uc785 \uc9c0\uc6d0 \uac00\ub2a5",
-                                description,
-                                re.IGNORECASE,
-                            )
+                            and not senior_only
                         )
                         requirement_sections = [
                             text
                             for heading, text in sections
                             if re.search(
-                                r"\brequir|\bqualification|\bmust\b|\ud544\uc218|\uc790\uaca9",
+                                r"\brequir|\bqualification|\bmust\b|\ud544\uc218|\uc790\uaca9|\uacbd\ub825.*\uc5ed\ub7c9.*\ud544\uc694|\uc774\ub7f0\s*\uc0ac\ub78c\uacfc\s*\ud568\uaed8",
                                 heading,
                                 re.IGNORECASE,
                             )
@@ -428,7 +433,7 @@ class LeverCollector:
                         )
                         degree = mandatory_degree(required_description)
                         employment = employment_from_text(row["text"], commitment)
-                        if "intern" in commitment.casefold():
+                        if "intern" in commitment.casefold() or "인턴" in commitment:
                             employment = employment_from_text(
                                 f"{row['text']} Intern", full_description
                             )
@@ -446,7 +451,7 @@ class LeverCollector:
                                 technologies=extract_technologies(full_description),
                                 business_type=business_type(full_description),
                                 evidence=[required_description[:2000]],
-                                entry_level=entry if entry else None,
+                                entry_level=False if senior_only else (entry if entry else None),
                                 min_years=minimum,
                                 career_text=(
                                     f"{minimum} years minimum"
@@ -523,7 +528,11 @@ def normalize_ashby(company: str, board: str, row: dict) -> Job:
     country = str(
         ((row.get("address") or {}).get("postalAddress") or {}).get("addressCountry") or ""
     )
-    if not KOREA.search(location) and country.casefold() not in {"kr", "kor", "south korea"}:
+    if not is_domestic_location(location) and country.casefold() not in {
+        "kr",
+        "kor",
+        "south korea",
+    }:
         raise ValueError("outside South Korea")
     published = row.get("publishedAt")
     posted_date = datetime.fromisoformat(published).date() if published else None

@@ -155,6 +155,41 @@ def summary_embed(
             for source, counts in sorted(summary.source_metrics.items())[:12]
         )
         embed.add_field(name="수집원별 결과", value=sources[:1024], inline=False)
+    if summary.region_verified:
+        labels = {
+            "SEOUL": "서울",
+            "GYEONGGI_INCHEON": "경기·인천",
+            "GWANGJU_JEONNAM": "광주광역시·전남",
+            "OTHER_KOREA": "기타 국내",
+            "DOMESTIC_REMOTE": "국내 원격",
+            "MULTI_REGION": "복수 지역",
+            "UNKNOWN": "지역 미상",
+        }
+        regions = " · ".join(
+            f"{labels[key]} {count}/{summary.region_eligible.get(key, 0)}"
+            for key, count in summary.region_verified.items()
+        )
+        languages = " · ".join(
+            f"{name} {count}" for name, count in summary.posting_languages.items()
+        )
+        embed.add_field(
+            name="지역별 원문 확인/적격",
+            value=safe(regions + "\n공고 언어: " + languages, 1024),
+            inline=False,
+        )
+    if summary.employer_origins:
+        embed.add_field(
+            name="기업 소재 근거",
+            value=" · ".join(
+                f"{label} {summary.employer_origins.get(key, 0)}"
+                for key, label in (
+                    ("DOMESTIC", "국내"),
+                    ("INTERNATIONAL", "해외"),
+                    ("UNKNOWN", "미확인"),
+                )
+            ),
+            inline=False,
+        )
     embed.add_field(
         name="즐겨찾기 마감 알림",
         value=safe("\n".join(reminders), 800) if reminders else "오늘 예정된 알림이 없어요.",

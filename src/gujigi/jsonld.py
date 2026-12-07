@@ -6,7 +6,8 @@ from urllib.parse import urlsplit
 
 from bs4 import BeautifulSoup
 
-from .collectors import KOREA, plain
+from .collectors import plain
+from .geography import is_domestic_location
 from .models import FieldStatus, Job, RecruitmentStatus
 from .policy import (
     business_type,
@@ -80,7 +81,9 @@ def normalize_job_posting(
         str(address.get(key) or "")
         for key in ("addressLocality", "addressRegion", "addressCountry")
     ).strip()
-    if not KOREA.search(location) and str(address.get("addressCountry") or "").casefold() not in {
+    if not is_domestic_location(location) and str(
+        address.get("addressCountry") or ""
+    ).casefold() not in {
         "kr",
         "kor",
         "south korea",
