@@ -48,6 +48,44 @@ async def test_management_requires_owner_guild_and_admin_channel(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_source_approval_requires_owner_docs_and_collector_confirmation(
+    tmp_path, monkeypatch
+):
+    store = Store(tmp_path / "approve.db")
+    await store.initialize()
+    await store.propose_board("greenhouse", "example")
+    bot = GujigiBot(store, {}, 42, 5)
+    bot.channels_by_name["봇-관리"] = SimpleNamespace(id=9)
+    calls = []
+
+    async def collect(collector):
+        calls.append(collector.boards)
+        if len(calls) == 1:
+            return []
+        return [object()]
+
+    monkeypatch.setattr("gujigi.bot.GreenhouseCollector.collect", collect)
+    try:
+        await bot.sources_approve(interaction(41, 9), "greenhouse:example", "x")
+        subject = interaction(42, 9)
+        await bot.sources_approve(subject, "greenhouse:example", "https://example.com/docs")
+        assert calls == []
+        assert await store.pending_board("greenhouse:example") == "example"
+        await bot.sources_approve(
+            subject, "greenhouse:example", "https://docs.greenhouse.io/job-board"
+        )
+        assert await store.pending_board("greenhouse:example") == "example"
+        await bot.sources_approve(
+            subject, "greenhouse:example", "https://docs.greenhouse.io/job-board"
+        )
+        assert calls == [{"example": "example"}, {"example": "example"}]
+        assert await store.pending_board("greenhouse:example") is None
+        assert not await store.source_deliverable("greenhouse:example")
+    finally:
+        await bot.close()
+
+
+@pytest.mark.asyncio
 async def test_manual_collection_records_interruption(tmp_path, monkeypatch):
     store = Store(tmp_path / "interrupted.db")
     await store.initialize()

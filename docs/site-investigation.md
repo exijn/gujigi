@@ -1,4 +1,4 @@
-# 국내 IT 채용 사이트 50곳 조사 장부
+# 국내 IT 채용 사이트 53곳 조사 장부
 
 2026-12-07 조사. 이 목록은 **수집 승인 목록이 아니다**. `공개 ATS`는 게시판 또는 공고를 확인한 곳이며, 회사별 원문 확인과 운영 활성화는 별도 절차다. `보류`는 사이트를 찾았지만 자동 반복 수집 권한이나 적격 공고가 확인되지 않은 곳이다. `재확인`은 과거 [국내 IT 채용 사이트 모음](https://github.com/hsh2438/careers)에 수록된 주소로, 현재 공고와 정책을 재검증하기 전까지 수집하지 않는다. 검색 엔진이나 제삼자 집계 사이트의 공고는 원문 검증의 대체물이 아니다.
 
@@ -54,5 +54,10 @@
 | 48 | 위메프 | [과거 채용 주소](https://recruit.wemakeprice.com/notice/list) | 재확인, 회사 현황 포함 |
 | 49 | 11번가 | [공식 채용](https://careers.11stcorp.com/home) | 재확인 |
 | 50 | 안랩 | [공식 채용](https://ahnlab.recruiter.co.kr/career/Recruiting_2026) | 회사 [공식 안내](https://company.ahnlab.com/kr/news/press_release_view.do?seqPressRelease=11270) 확인; 반복 수집 정책 미확인 |
+| 51 | VESSL AI | [공식 채용](https://vessl.ai/en/careers) · [Ashby 공고](https://jobs.ashbyhq.com/vessl-ai/8673f35a-c56f-4250-92be-d2fd1eb6e48f) | 주니어 백엔드 공고 확인, Ashby 제삼자 반복 수집 정책 미확인 |
+| 52 | Applied Intuition | [공식 채용](https://www.appliedintuition.com/kr/careers) · [Ashby 공고](https://jobs.ashbyhq.com/applied/ac63bfed-de2e-47e5-8f20-fb7e7854795c) | 서울 신입 공고 확인, Ashby 제삼자 반복 수집 정책 미확인 |
+| 53 | Bear Robotics | [공식 채용](https://www.bearrobotics.ai/careers/) · [Breezy 게시판](https://bear-robotics.breezy.hr/) | 서울 소프트웨어 직무 확인, Breezy 반복 수집 정책 미확인 |
 
 이 중 운영 승인·활성화는 1, 14, 17–19의 5곳뿐이다. Ninehire와 Greeting은 회사 워크스페이스별 키가 필요하므로 키 없는 공개 사이트를 자동 수집 API로 취급하지 않는다. 과거 주소와 기술적으로 접근 가능한 페이지는 수집 허가의 근거가 아니다.
+
+추가 독립 시험 DB에서 Commvault Greenhouse와 Xsolla Lever는 원문 18건(각 6건·12건), 적격 0건, 제외 10건, 필드 미확인 8건, 수집 오류 0건이었다. Commvault 공고 6건은 고용 형태가 명시되지 않아 발표하지 않았다. Ashby의 [공식 공개 공고 API 문서](https://developers.ashbyhq.com/docs/public-job-posting-api)는 자사 채용 페이지 표시 용도를 설명한다. 제삼자의 반복 집계 허가까지 입증하지 않으므로 계속 비활성으로 둔다.

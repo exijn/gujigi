@@ -9,6 +9,12 @@ import aiosqlite
 from .models import Job
 from .schedule import KST
 
+POLICY_DOCS = {
+    "greenhouse": "https://docs.greenhouse.io/job-board",
+    "lever": "https://github.com/lever/postings-api",
+    "workable": "https://help.workable.com/hc/en-us/articles/4903195036183-Troubleshooting-API-issues",
+}
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_migrations(version INTEGER PRIMARY KEY);
 INSERT OR IGNORE INTO schema_migrations(version) VALUES(1);
@@ -681,14 +687,14 @@ class Store:
             )
             await db.commit()
 
-    async def propose_board(self, name: str, token: str, evidence_url: str):
-        if name not in {"greenhouse", "lever", "workable"}:
+    async def propose_board(self, name: str, token: str):
+        if name not in POLICY_DOCS or not re.fullmatch(r"[A-Za-z0-9-]{1,80}", token):
             raise ValueError("unsupported board")
         async with self.connect() as db:
             await db.execute(
                 "INSERT OR IGNORE INTO sources(name,policy_status,evidence_url,enabled,board_token,verification_status) "
                 "VALUES(?, 'DOCUMENTED_PUBLIC_API', ?, 0, ?, 'PENDING')",
-                (f"{name}:{token}", evidence_url, token),
+                (f"{name}:{token}", POLICY_DOCS[name], token),
             )
             await db.commit()
 

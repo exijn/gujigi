@@ -14,7 +14,7 @@ from .channels import ChannelRef, resolve_channels
 from .collection import collect_once
 from .collectors import GreenhouseCollector, LeverCollector, WorkableCollector
 from .config import Settings, board_map
-from .database import Store
+from .database import POLICY_DOCS, Store
 from .delivery import deliver_pending
 from .discord_ui import notice_embed, posting_embed, posting_view, safe
 from .display import CATEGORY_LABELS, SOURCE_LABELS, STATE_LABELS
@@ -209,13 +209,8 @@ class GujigiBot(commands.Bot):
     async def sources_approve(self, interaction: discord.Interaction, name: str, evidence_url: str):
         if not await self.management_allowed(interaction):
             return
-        docs = {
-            "greenhouse": "https://docs.greenhouse.io/job-board",
-            "lever": "https://github.com/lever/postings-api",
-            "workable": "https://help.workable.com/hc/en-us/articles/4903195036183-Troubleshooting-API-issues",
-        }
         kind = name.split(":", 1)[0]
-        if evidence_url != docs.get(kind):
+        if evidence_url != POLICY_DOCS.get(kind):
             await interaction.response.send_message("검증 근거 URL이 필요합니다.", ephemeral=True)
             return
         token = await self.store.pending_board(name)

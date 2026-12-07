@@ -173,6 +173,13 @@ async def test_new_board_candidate_is_persisted_and_requires_approval(tmp_path):
     assert await collector.collect() == []
     assert board_identity(url) == ("lever", "newcompany")
     assert (await store.pending_candidates())[0][3] == url
+    assert (
+        "lever:newcompany",
+        "DOCUMENTED_PUBLIC_API",
+        0,
+        "PENDING",
+        "https://github.com/lever/postings-api",
+    ) in await store.source_details()
     assert not await store.set_source_enabled("lever:newcompany", True)
     assert not await store.source_deliverable("lever:newcompany")
     assert await store.approve_board("lever:newcompany", "https://github.com/lever/postings-api")
@@ -261,7 +268,7 @@ async def test_source_details_show_pending_and_approved_evidence(tmp_path):
     store = Store(tmp_path / "sources.db")
     await store.initialize()
     evidence = "https://docs.greenhouse.io/job-board"
-    await store.propose_board("greenhouse", "example", evidence)
+    await store.propose_board("greenhouse", "example")
     assert ("greenhouse:example", "DOCUMENTED_PUBLIC_API", 0, "PENDING", evidence) in (
         await store.source_details()
     )

@@ -106,7 +106,7 @@ class VerifiedCandidateCollector:
                         url, candidate.company, candidate.title, source
                     )
                     if board:
-                        await self.store.propose_board(*board, url)
+                        await self.store.propose_board(*board)
             except ValueError:
                 self.errors.append("invalid candidate URL")
         verified = self.partial_jobs = []
