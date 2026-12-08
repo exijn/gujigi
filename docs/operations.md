@@ -6,9 +6,9 @@
 
 ```sh
 docker compose config --quiet
-docker compose build gujigi
+docker compose build gujigi collector-worker
 docker compose run --rm --no-deps gujigi gujigi preflight
-docker compose up -d gujigi
+docker compose up -d gujigi collector-worker
 docker compose ps
 docker compose logs --tail=100 gujigi
 docker compose restart gujigi
@@ -27,7 +27,7 @@ docker compose exec gujigi gujigi backup --database /app/data/gujigi.db --target
 
 ## Codex 작업자
 
-선택형 작업자는 별도 인증이 완료되고 구독 기반 비대화형 검색이 실제로 검증된 경우에만 시작합니다.
+Codex 검색은 기본 활성화되어 있으며 격리된 작업자는 일반 기동 시 봇과 함께 시작하고 재시작 후에도 복구됩니다. 인증이 없거나 검색에 실패해도 일반 채용 수집은 계속됩니다. 명시적으로 끄려면 운영 `.env`에 `CODEX_ENABLED=false`를 설정합니다.
 
 ```sh
 docker compose run --rm --no-deps --entrypoint codex collector-worker login --device-auth
@@ -36,11 +36,11 @@ docker compose up -d gujigi collector-worker
 docker compose logs --tail=100 collector-worker
 ```
 
-첫 명령은 전용 인증 볼륨에 공식 로그인 상태를 만듭니다. 사용자는 [Codex 인증 안내](https://learn.chatgpt.com/docs/auth?surface=cli)에 따라 ChatGPT 보안 설정에서 장치 코드 로그인을 허용한 뒤 CLI가 표시하는 공식 링크에서 일회용 코드를 입력합니다. 인증 파일이나 코드를 채팅에 붙여 넣지 않습니다. 두 번째 명령으로 인증 방식을 확인하고, 격리된 작업자의 실제 구독 검색 시험에 성공한 후에만 `CODEX_ENABLED=true`를 설정합니다. 다른 프로젝트의 인증 파일을 복사하지 않습니다. 인증 실패나 사용량 제한은 일반 수집을 중단시키지 않아야 합니다.
+첫 명령은 전용 인증 볼륨에 공식 로그인 상태를 만듭니다. 사용자는 [Codex 인증 안내](https://learn.chatgpt.com/docs/auth?surface=cli)에 따라 ChatGPT 보안 설정에서 장치 코드 로그인을 허용한 뒤 CLI가 표시하는 공식 링크에서 일회용 코드를 입력합니다. 인증 파일이나 코드를 채팅에 붙여 넣지 않습니다. 두 번째 명령으로 인증 방식을 확인합니다. 검색 성공 여부는 실제 비대화형 실행 결과로 확인합니다. 다른 프로젝트의 인증 파일을 복사하지 않습니다. 인증 실패나 사용량 제한은 일반 수집을 중단시키지 않아야 합니다.
 
 ## Discord 표시와 기존 메시지
 
-채용공고는 짧은 조건을 가로 필드로 묶고, 검증된 역할별 업무가 없으면 회사 소개 등을 `원문 발췌`로 표시합니다. 일일 요약은 Embed로 발송하되 소유자 멘션과 `Gujigi summary:<date>` 표식은 메시지 본문에 남깁니다. 기존 텍스트 요약의 저장 형식과 재조정도 계속 지원합니다.
+채용공고는 짧은 조건을 가로 필드로 묶고, 검증된 역할별 업무나 자격 요건이 없으면 관련 없는 회사 소개를 `원문 발췌`에 넣지 않습니다. 일일 요약은 Embed로 발송하되 소유자 멘션과 `Gujigi summary:<date>` 표식은 메시지 본문에 남깁니다. 기존 텍스트 요약의 저장 형식과 재조정도 계속 지원합니다.
 
 새 표시 버전으로 처음 기동할 때 저장된 공고 메시지를 최대 100건만 한 번 편집합니다. 봇이 작성한 메시지와 `Gujigi job:<id>` 표식이 모두 일치해야 편집하며 메시지 ID, 즐겨찾기 버튼 ID, 전송 기록은 유지합니다. 별도 역할별 업무가 확인되는 Lever 원문은 해당 부분만 갱신합니다. 기존 텍스트 일일 요약은 통계를 확실히 재구성할 수 없는 경우 편집하지 않습니다. 이 편집 과정은 새 멘션이나 신규 알림을 보내지 않습니다.
 
