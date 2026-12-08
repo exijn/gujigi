@@ -50,6 +50,8 @@
 
 AI가 찾은 [포스타입 Ninehire 백엔드 공고](https://postype.ninehire.site/job_posting/4JWU06lV?jobPostingSource=jobKorea)는 공개 원문에 Java·Spring, 신입/경력, 정규직, 서울 근무가 보인다. 현재 [포스타입 공식 채용 목록](https://about.postype.com/apply)에도 같은 공고가 표시된다. 하지만 [Ninehire 공식 API 설명](https://guide.ninehire.com/ko/articles/14664598-api-%EC%97%B0%EB%8F%99)은 회사 워크스페이스 권한을 전제로 하고, 반복 자동 수집 권한은 확인되지 않았다. `ninehire:postype`은 근거 URL과 함께 `POLICY_UNCONFIRMED`·비활성으로 등록했고 공고 후보는 대기 상태로 유지했다.
 
+광주·전남 추가 조사에서 [에스오에스랩 채용판](https://soslabcareer.ninehire.site/careers)의 [공간지능 플랫폼 AI 에이전트 개발자 공고](https://soslabcareer.ninehire.site/job_posting/nwCTLJpw)를 발견했다. 공개 페이지에 정규직·경력 2년 이상·광주 본사와 판교 근무지가 표시되지만 상세 자격요건 전체는 추출할 수 없다. Ninehire 반복 수집 정책도 확인되지 않아 운영 DB에 `ninehire:soslabcareer`를 `POLICY_UNCONFIRMED`·비활성으로 등록하고 해당 공고 URL을 `MULTI_REGION` 검증 대기 후보로만 저장했다. 등록 전 SQLite 백업의 무결성을 확인했으며, 공고 발송은 하지 않았다. 이 조사로 대기 후보는 13→14건이 되었고, 기존의 승인 채용판 14개와 적격 공고 수는 그대로다.
+
 ## 추가 국내 채용판 검증(2026-12-08)
 
 [클로버추얼패션 공식 채용 페이지](https://www.clovirtualfashion-careers.com/careers)가 [Lever 원본 채용판](https://jobs.lever.co/clovirtualfashion)으로 직접 연결된다. 공개 Lever API 응답에서 서울 근무 한국어 백엔드 공고 1건을 확인했다. [원본 공고](https://jobs.lever.co/clovirtualfashion/d416be5a-0cd9-4e8e-aac1-17432c72a12d)의 필수 경력이 7년 이상이므로 기존 자격 정책에 따라 제외했다. 초기 조사에서는 공고 언어와 근무지만으로 기업 국적을 추정하지 않아 분류를 `UNKNOWN`으로 유지했다. 이후 [회사 공식 소개](https://www.clovirtualfashion-careers.com/)에서 2009년 서울에서 시작했다는 근거를 확인하고 `DOMESTIC`으로 정정했다.
