@@ -479,7 +479,7 @@ class LeverCollector:
                             default=None,
                         )
                         degree = mandatory_degree(required_description)
-                        employment = employment_from_text(row["text"], commitment)
+                        employment = employment_from_text(f"{row['text']} {commitment}", commitment)
                         if "intern" in commitment.casefold() or "인턴" in commitment:
                             employment = employment_from_text(
                                 f"{row['text']} Intern", full_description

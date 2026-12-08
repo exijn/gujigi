@@ -527,6 +527,41 @@ async def test_lever_uses_explicit_posting_location_when_ats_location_is_company
 
 
 @pytest.mark.asyncio
+async def test_lever_contract_commitment_is_preserved(tmp_path):
+    def response(request):
+        assert request.url.host == "api.lever.co"
+        return httpx.Response(
+            200,
+            json=[
+                {
+                    "id": "contract-role",
+                    "text": "Junior Backend Engineer",
+                    "hostedUrl": "https://jobs.lever.co/example/contract-role",
+                    "categories": {
+                        "location": "Seoul, South Korea",
+                        "commitment": "Contract (Fixed-term)",
+                    },
+                    "descriptionPlain": "Entry-level backend development with Go.",
+                }
+            ],
+        )
+
+    store = Store(tmp_path / "lever-contract.db")
+    await store.initialize()
+    collector = LeverCollector({"Example": "example"}, httpx.MockTransport(response))
+    jobs = await collector.collect()
+    assert len(jobs) == 1
+    assert jobs[0].employment_type == "계약직"
+    summary = await collect_once(store, [collector])
+    assert (summary.discovered, summary.verified, summary.eligible, summary.invalid) == (
+        1,
+        1,
+        1,
+        0,
+    )
+
+
+@pytest.mark.asyncio
 async def test_ashby_public_feed_normalization(tmp_path):
     def response(request):
         assert request.url.host == "api.ashbyhq.com"
