@@ -50,6 +50,10 @@ def test_candidate_url_canonicalization():
     assert candidate_url("https://m.jobkorea.co.kr/Recruit/GI_Read/50485603?sc=640") == (
         "https://www.jobkorea.co.kr/Recruit/GI_Read/50485603"
     )
+    assert (
+        candidate_url("https://recruit.kakaobank.com/jobs/274032?recruitClassNames=Engineering")
+        == "https://recruit.kakaobank.com/jobs/274032"
+    )
     assert candidate_url("https://careers.example.com/jobs/1?tracking=x") == (
         "https://careers.example.com/jobs/1?tracking=x"
     )
@@ -66,7 +70,7 @@ async def test_platform_candidate_deduplication_and_legacy_migration(tmp_path):
     assert await store.queue_candidate(second, "Example", "Backend", "saramin") == "PENDING"
     assert await store.candidate_pending_count() == 1
     async with store.connect() as db:
-        await db.execute("DELETE FROM schema_migrations WHERE version=12")
+        await db.execute("DELETE FROM schema_migrations WHERE version IN (12,13)")
         await db.execute("UPDATE candidate_queue SET url=?", (first,))
         await db.execute(
             "INSERT INTO candidate_queue(url,company,title,source_name,status,location_region) "
@@ -79,6 +83,35 @@ async def test_platform_candidate_deduplication_and_legacy_migration(tmp_path):
         rows = await db.execute_fetchall("SELECT url,status,location_region FROM candidate_queue")
         assert [tuple(row) for row in rows] == [(second, "REJECTED", "GWANGJU_JEONNAM")]
     assert await store.queue_candidate(first, "Example", "Backend", "saramin") == "REJECTED"
+
+
+@pytest.mark.asyncio
+async def test_kakaobank_candidate_migration_merges_filtered_urls(tmp_path):
+    store = Store(tmp_path / "corporate-candidates.db")
+    await store.initialize()
+    canonical = "https://recruit.kakaobank.com/jobs/274032"
+    filtered = canonical + "?recruitClassNames=Engineering"
+    async with store.connect() as db:
+        await db.execute("DELETE FROM schema_migrations WHERE version=13")
+        await db.execute(
+            "INSERT INTO candidate_queue(url,company,title,source_name,status,location_region) "
+            "VALUES(?,?,?,?,'PENDING','UNKNOWN')",
+            (filtered, "KakaoBank", "Backend", "corporate:kakaobank"),
+        )
+        await db.execute(
+            "INSERT INTO candidate_queue(url,company,title,source_name,status,location_region) "
+            "VALUES(?,?,?,?,'REJECTED','GYEONGGI_INCHEON')",
+            (canonical, "KakaoBank", "Backend", "corporate:kakaobank"),
+        )
+        await db.commit()
+    await store.initialize()
+    async with store.connect() as db:
+        rows = await db.execute_fetchall("SELECT url,status,location_region FROM candidate_queue")
+        assert [tuple(row) for row in rows] == [(canonical, "REJECTED", "GYEONGGI_INCHEON")]
+    assert (
+        await store.queue_candidate(filtered, "KakaoBank", "Backend", "corporate:kakaobank")
+        == "REJECTED"
+    )
 
 
 @pytest.mark.parametrize(

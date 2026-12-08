@@ -122,6 +122,40 @@ class Store:
     def __init__(self, path):
         self.path = Path(path)
 
+    @staticmethod
+    async def _normalize_candidate_queue(db):
+        from .ai_candidates import candidate_url
+
+        rows = await db.execute_fetchall(
+            "SELECT id,url,status,location_region FROM candidate_queue ORDER BY id"
+        )
+        groups = {}
+        for row in rows:
+            try:
+                normalized = candidate_url(row[1])
+            except ValueError:
+                normalized = row[1]
+            groups.setdefault(normalized, []).append(row)
+        for normalized, members in groups.items():
+            winner = min(
+                members,
+                key=lambda row: (
+                    {"REJECTED": 0, "VERIFIED": 1, "PENDING": 2}.get(row[2], 3),
+                    row[0],
+                ),
+            )
+            regions = {row[3] for row in members if row[3] != "UNKNOWN"}
+            region = (
+                regions.pop() if len(regions) == 1 else ("MULTI_REGION" if regions else "UNKNOWN")
+            )
+            for row in members:
+                if row[0] != winner[0]:
+                    await db.execute("DELETE FROM candidate_queue WHERE id=?", (row[0],))
+            await db.execute(
+                "UPDATE candidate_queue SET url=?,location_region=? WHERE id=?",
+                (normalized, region, winner[0]),
+            )
+
     @asynccontextmanager
     async def connect(self):
         async with aiosqlite.connect(self.path) as db:
@@ -290,44 +324,20 @@ class Store:
                     raise
             versions = await db.execute_fetchall("SELECT MAX(version) FROM schema_migrations")
             if versions[0][0] < 12:
-                from .ai_candidates import candidate_url
-
                 await db.execute("BEGIN IMMEDIATE")
                 try:
-                    rows = await db.execute_fetchall(
-                        "SELECT id,url,status,location_region FROM candidate_queue ORDER BY id"
-                    )
-                    groups = {}
-                    for row in rows:
-                        try:
-                            normalized = candidate_url(row[1])
-                        except ValueError:
-                            normalized = row[1]
-                        groups.setdefault(normalized, []).append(row)
-                    for normalized, members in groups.items():
-                        winner = min(
-                            members,
-                            key=lambda row: (
-                                {"REJECTED": 0, "VERIFIED": 1, "PENDING": 2}.get(row[2], 3),
-                                row[0],
-                            ),
-                        )
-                        regions = {row[3] for row in members if row[3] != "UNKNOWN"}
-                        region = (
-                            regions.pop()
-                            if len(regions) == 1
-                            else ("MULTI_REGION" if regions else "UNKNOWN")
-                        )
-                        for row in members:
-                            if row[0] != winner[0]:
-                                await db.execute(
-                                    "DELETE FROM candidate_queue WHERE id=?", (row[0],)
-                                )
-                        await db.execute(
-                            "UPDATE candidate_queue SET url=?,location_region=? WHERE id=?",
-                            (normalized, region, winner[0]),
-                        )
+                    await self._normalize_candidate_queue(db)
                     await db.execute("INSERT INTO schema_migrations(version) VALUES(12)")
+                    await db.commit()
+                except Exception:
+                    await db.rollback()
+                    raise
+            versions = await db.execute_fetchall("SELECT MAX(version) FROM schema_migrations")
+            if versions[0][0] < 13:
+                await db.execute("BEGIN IMMEDIATE")
+                try:
+                    await self._normalize_candidate_queue(db)
+                    await db.execute("INSERT INTO schema_migrations(version) VALUES(13)")
                     await db.commit()
                 except Exception:
                     await db.rollback()

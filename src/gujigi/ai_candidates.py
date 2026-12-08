@@ -64,6 +64,10 @@ def candidate_url(value: str) -> str:
         match = re.fullmatch(r"/Recruit/GI_Read/([0-9]{1,15})/?", parts.path, re.IGNORECASE)
         if match:
             return f"https://www.jobkorea.co.kr/Recruit/GI_Read/{match[1]}"
+    if host == "recruit.kakaobank.com":
+        match = re.fullmatch(r"/jobs/([0-9]{1,12})/?", parts.path)
+        if match:
+            return f"https://recruit.kakaobank.com/jobs/{match[1]}"
     query = (
         ""
         if host in {"job-boards.greenhouse.io", "boards.greenhouse.io", "jobs.lever.co"}

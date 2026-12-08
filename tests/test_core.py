@@ -123,6 +123,7 @@ async def test_store(tmp_path):
             (10,),
             (11,),
             (12,),
+            (13,),
         ]
         assert {column[1] for column in columns} >= {
             "verified_at",
