@@ -21,7 +21,10 @@ QUERIES = {
         "나주·전남 백엔드 개발자 학력무관 채용",
     ),
     "OTHER_KOREA": ("대전·세종·부산 신입 개발자 채용", "대구·전북·강원 소프트웨어 개발자 채용"),
-    "DOMESTIC_REMOTE": ("대한민국 거주 가능 원격 백엔드 개발자 채용",),
+    "DOMESTIC_REMOTE": (
+        "대한민국 거주 가능 원격 백엔드 개발자 채용",
+        "국내 거주 원격 주니어 개발자 채용",
+    ),
 }
 
 
@@ -59,7 +62,18 @@ def search_plan(
         return ()
     offset = day.toordinal() * 3 + (3 if expanded else 0)
     selected = [slots[(offset + step) % len(slots)] for step in range(3)]
-    return tuple(
-        QUERIES[region][(day.toordinal() + step + int(expanded)) % len(QUERIES[region])]
-        for step, region in enumerate(selected)
-    )
+    baseline_queries = set(search_plan(day, weights=weights)) if expanded else set()
+    queries = []
+    for step, region in enumerate(selected):
+        options = QUERIES[region]
+        start = (day.toordinal() + step + int(expanded)) % len(options)
+        query = next(
+            (
+                options[(start + offset) % len(options)]
+                for offset in range(len(options))
+                if options[(start + offset) % len(options)] not in baseline_queries
+            ),
+            options[start],
+        )
+        queries.append(query)
+    return tuple(queries)

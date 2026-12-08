@@ -72,6 +72,9 @@ def test_region_search_plan_rotates_within_existing_pass_budget():
         parse_weights("50,50")
     plans = [search_plan(date(2026, 12, day)) for day in range(1, 21)]
     assert all(1 <= len(plan) <= 3 for plan in plans)
+    baseline = set(search_plan(date(2026, 12, 9)))
+    expanded = set(search_plan(date(2026, 12, 9), expanded=True))
+    assert baseline.isdisjoint(expanded)
     assert any("광주광역시" in " ".join(plan) for plan in plans)
     assert any("판교" in " ".join(plan) for plan in plans)
     assert any("서울" in " ".join(plan) for plan in plans)
