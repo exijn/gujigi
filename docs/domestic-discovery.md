@@ -14,6 +14,8 @@
 
 채널코퍼레이션의 [공식 채용 목록](https://channel.io/kr/careers)에는 51개 포지션이 표시되며, [공식 Software Engineer 원문](https://channel.io/kr/careers/fbe11a2f-63e3-4cae-b2e5-68f94886cb06)의 지원 버튼이 `jobs.lever.co/zoyi`로 연결된다. [회사 소개](https://channel.io/kr/team)는 국내 법인과 사업자등록번호를 표시한다. Lever의 [공개 Postings API 문서](https://github.com/lever/postings-api)에서 허용된 게시판 조회 방법을 확인했다. 따라서 원문 ID·URL 일치 확인을 전제로 이 게시판의 반복 수집 근거가 있다.
 
+새 게시판의 소유자 승인 명령은 ATS 공통 API 문서 대신 회사 공식 채용 페이지 HTTPS URL을 요구한다. 네트워크 요청 없이 URL 형식과 ATS·채용 플랫폼 도메인 여부를 검사하고, 공식 페이지와 게시판의 연결 여부는 소유자가 직접 확인한다. 공개 API 정책 문서는 플랫폼 출처 레코드에 별도로 유지한다. 승인 후에도 원문 API 확인과 출처 활성화가 필요하다.
+
 격리된 새 DB에서 해당 공식 Lever API를 실제 조회한 결과: 발견 51, 원문 확인 51, 적격 1, 근거 있는 제외 48, 정보 미해결 2, 수집 오류 0. 적격 원문은 평가 후 정규직 전환을 명시한 [Product Manager Assistant](https://jobs.lever.co/zoyi/a552c5b6-abc6-4175-a10c-0cc5ae24dfdb)다. [Software Engineer](https://jobs.lever.co/zoyi/fbe11a2f-63e3-4cae-b2e5-68f94886cb06)는 주니어를 포함하지만 컴퓨터공학 또는 관련 학과 전공을 요구하므로 제외했다. 한국어 필수 경력·학력 섹션을 읽지 못했던 이전 파서에서는 최대 5건이 적격으로 잘못 분류됐으므로, 수정 전 결과를 실제 성과로 세지 않는다. 이 게시판의 51건은 서울로 분류됐고 공고 언어는 한국어였다.
 
 ## 광주·전남 출처 조사

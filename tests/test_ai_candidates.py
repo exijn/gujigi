@@ -14,7 +14,7 @@ from gujigi.ai_candidates import (
 from gujigi.bot import GujigiBot
 from gujigi.codex_worker import Candidate
 from gujigi.collection import Summary, collect_once
-from gujigi.database import Store
+from gujigi.database import Store, official_career_evidence_url
 from gujigi.models import Job
 from gujigi.schedule import KST
 
@@ -39,6 +39,25 @@ def test_candidate_url_canonicalization():
         "https://apply.workable.com/j/ABC1234567"
     )
     assert board_identity("https://apply.workable.com/lunit/j/ABC1234567/") == ("workable", "lunit")
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://github.com/lever/postings-api",
+        "https://jobs.lever.co/company",
+        "https://127.0.0.1/careers",
+        "https://user@example.com/careers",
+        "http://example.com/careers",
+        "https://example.com:8443/careers",
+    ],
+)
+def test_board_approval_requires_corporate_career_evidence(url):
+    with pytest.raises(ValueError):
+        official_career_evidence_url(url)
+    assert official_career_evidence_url("https://channel.io/kr/careers") == (
+        "https://channel.io/kr/careers"
+    )
 
 
 @pytest.mark.asyncio
@@ -281,7 +300,7 @@ async def test_new_board_candidate_is_persisted_and_requires_approval(tmp_path):
     ) in await store.source_details()
     assert not await store.set_source_enabled("lever:newcompany", True)
     assert not await store.source_deliverable("lever:newcompany")
-    assert await store.approve_board("lever:newcompany", "https://github.com/lever/postings-api")
+    assert await store.approve_board("lever:newcompany", "https://newcompany.example/careers")
     assert await store.set_source_enabled("lever:newcompany", True)
     assert await store.source_deliverable("lever:newcompany")
     assert await store.set_source_enabled("lever", False)
@@ -588,8 +607,11 @@ async def test_source_details_show_pending_and_approved_evidence(tmp_path):
     assert ("greenhouse:example", "DOCUMENTED_PUBLIC_API", 0, "PENDING", evidence) in (
         await store.source_details()
     )
-    assert await store.approve_board("greenhouse:example", evidence)
-    assert ("greenhouse:example", "DOCUMENTED_PUBLIC_API", 0, "VERIFIED", evidence) in (
+    with pytest.raises(ValueError):
+        await store.approve_board("greenhouse:example", evidence)
+    official = "https://example.com/careers"
+    assert await store.approve_board("greenhouse:example", official)
+    assert ("greenhouse:example", "DOCUMENTED_PUBLIC_API", 0, "VERIFIED", official) in (
         await store.source_details()
     )
 

@@ -15,7 +15,7 @@ from .channels import ChannelRef, resolve_channels
 from .collection import collect_once
 from .collectors import GreenhouseCollector, LeverCollector, WorkableCollector
 from .config import Settings, board_map
-from .database import POLICY_DOCS, Store
+from .database import POLICY_DOCS, Store, official_career_evidence_url
 from .delivery import deliver_pending
 from .discord_ui import notice_embed, posting_embed, posting_view, safe
 from .display import CATEGORY_LABELS, SOURCE_LABELS, STATE_LABELS
@@ -243,8 +243,15 @@ class GujigiBot(commands.Bot):
         if not await self.management_allowed(interaction):
             return
         kind = name.split(":", 1)[0]
-        if evidence_url != POLICY_DOCS.get(kind):
-            await interaction.response.send_message("검증 근거 URL이 필요합니다.", ephemeral=True)
+        if kind not in POLICY_DOCS:
+            await interaction.response.send_message("지원하지 않는 게시판입니다.", ephemeral=True)
+            return
+        try:
+            evidence_url = official_career_evidence_url(evidence_url)
+        except ValueError:
+            await interaction.response.send_message(
+                "회사 공식 채용 페이지 HTTPS 주소가 필요합니다.", ephemeral=True
+            )
             return
         token = await self.store.pending_board(name)
         if token is None:

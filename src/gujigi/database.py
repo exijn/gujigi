@@ -1,9 +1,11 @@
 import asyncio
+import ipaddress
 import re
 import sqlite3
 from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import aiosqlite
 
@@ -16,6 +18,45 @@ POLICY_DOCS = {
     "lever": "https://github.com/lever/postings-api",
     "workable": "https://help.workable.com/hc/en-us/articles/4903195036183-Troubleshooting-API-issues",
 }
+
+
+def official_career_evidence_url(value: str) -> str:
+    """Accept an owner-provided corporate careers URL without fetching it."""
+    if len(value) > 500 or any(char.isspace() or ord(char) < 32 for char in value):
+        raise ValueError("invalid company careers URL")
+    parts = urlsplit(value)
+    host = (parts.hostname or "").casefold()
+    if (
+        parts.scheme != "https"
+        or not host
+        or parts.username
+        or parts.password
+        or parts.port not in (None, 443)
+        or "." not in host
+        or host == "localhost"
+        or host.endswith((".localhost", ".local"))
+        or any(
+            host == blocked or host.endswith("." + blocked)
+            for blocked in (
+                "greenhouse.io",
+                "lever.co",
+                "workable.com",
+                "ashbyhq.com",
+                "ninehire.site",
+                "github.com",
+                "jobkorea.co.kr",
+                "saramin.co.kr",
+                "wanted.co.kr",
+            )
+        )
+    ):
+        raise ValueError("company careers URL required")
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return value
+    raise ValueError("literal IP company URL")
+
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_migrations(version INTEGER PRIMARY KEY);
@@ -894,6 +935,7 @@ class Store:
             return rows[0][0] if rows else None
 
     async def approve_board(self, name: str, evidence_url: str) -> bool:
+        evidence_url = official_career_evidence_url(evidence_url)
         async with self.connect() as db:
             cursor = await db.execute(
                 "UPDATE sources SET verification_status='VERIFIED',evidence_url=?,"

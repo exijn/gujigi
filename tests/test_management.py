@@ -48,7 +48,7 @@ async def test_management_requires_owner_guild_and_admin_channel(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_source_approval_requires_owner_docs_and_collector_confirmation(
+async def test_source_approval_requires_owner_career_evidence_and_collector_confirmation(
     tmp_path, monkeypatch
 ):
     store = Store(tmp_path / "approve.db")
@@ -68,16 +68,14 @@ async def test_source_approval_requires_owner_docs_and_collector_confirmation(
     try:
         await bot.sources_approve(interaction(41, 9), "greenhouse:example", "x")
         subject = interaction(42, 9)
-        await bot.sources_approve(subject, "greenhouse:example", "https://example.com/docs")
+        await bot.sources_approve(
+            subject, "greenhouse:example", "https://docs.greenhouse.io/job-board"
+        )
         assert calls == []
         assert await store.pending_board("greenhouse:example") == "example"
-        await bot.sources_approve(
-            subject, "greenhouse:example", "https://docs.greenhouse.io/job-board"
-        )
+        await bot.sources_approve(subject, "greenhouse:example", "https://example.com/careers")
         assert await store.pending_board("greenhouse:example") == "example"
-        await bot.sources_approve(
-            subject, "greenhouse:example", "https://docs.greenhouse.io/job-board"
-        )
+        await bot.sources_approve(subject, "greenhouse:example", "https://example.com/careers")
         assert calls == [{"example": "example"}, {"example": "example"}]
         assert await store.pending_board("greenhouse:example") is None
         assert not await store.source_deliverable("greenhouse:example")
