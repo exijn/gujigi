@@ -482,6 +482,51 @@ async def test_lever_documented_feed_normalization(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_lever_uses_explicit_posting_location_when_ats_location_is_company_label(tmp_path):
+    def response(request):
+        assert request.url.host == "api.lever.co"
+        base = {
+            "categories": {"location": "EXAMPLE", "commitment": "Full-time"},
+            "descriptionPlain": "Backend development.",
+            "country": "KR",
+        }
+        rows = [
+            {
+                **base,
+                "id": "local",
+                "text": "Junior Backend Engineer",
+                "hostedUrl": "https://jobs.lever.co/example/local",
+                "additionalPlain": "[근무장소]\n회사 연구소 (판교)\n[급여수준]\n협의",
+            },
+            {
+                **base,
+                "id": "unknown",
+                "text": "Junior Backend Engineer",
+                "hostedUrl": "https://jobs.lever.co/example/unknown",
+                "additionalPlain": "한국 본사 소개만 있습니다.",
+            },
+            {
+                **base,
+                "id": "overseas",
+                "text": "Junior Backend Engineer",
+                "hostedUrl": "https://jobs.lever.co/example/overseas",
+                "country": "US",
+                "additionalPlain": "[근무장소]\n서울",
+            },
+        ]
+        return httpx.Response(200, json=rows)
+
+    store = Store(tmp_path / "lever-location.db")
+    await store.initialize()
+    summary = await collect_once(
+        store, [LeverCollector({"Example": "example"}, httpx.MockTransport(response))]
+    )
+    assert summary.discovered == summary.verified == 1
+    assert summary.region_verified == {"GYEONGGI_INCHEON": 1}
+    assert summary.created == 1
+
+
+@pytest.mark.asyncio
 async def test_ashby_public_feed_normalization(tmp_path):
     def response(request):
         assert request.url.host == "api.ashbyhq.com"

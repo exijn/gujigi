@@ -9,6 +9,10 @@ ORIGIN_EVIDENCE = {
     ),
     "workable:airs-medical-inc": ("DOMESTIC", "https://airsmed.com/about-us/"),
     "lever:zoyi": ("DOMESTIC", "https://channel.io/kr/team"),
+    "lever:neowiz": (
+        "DOMESTIC",
+        "https://cdn.neowiz.com/neowiz-site/assets/periodic-report/%282025.11.14%29-%281%29-4mb8z0pl.pdf",
+    ),
     "lever:palantir": ("INTERNATIONAL", "https://blog.palantir.com/about-palantir-ddddb78aec29"),
     "greenhouse:commvault": (
         "INTERNATIONAL",

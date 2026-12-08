@@ -379,6 +379,16 @@ class LeverCollector:
                     for row in data:
                         categories = row.get("categories") or {}
                         location = str(categories.get("location") or "")
+                        if not is_domestic_location(location) and row.get("country") == "KR":
+                            additional = str(row.get("additionalPlain") or "")
+                            match = re.search(
+                                r"(?:^|\n)\s*(?:\[근무장소\]|근무지\s*[:：]|Work Location\s*[:：])"
+                                r"\s*\n?\s*([^\n]{2,120})",
+                                additional,
+                                re.IGNORECASE,
+                            )
+                            if match and is_domestic_location(match[1]):
+                                location = match[1].strip()
                         if not is_domestic_location(location):
                             continue
                         url = row.get("hostedUrl") or ""

@@ -59,3 +59,9 @@ AI가 찾은 [포스타입 Ninehire 백엔드 공고](https://postype.ninehire.s
 광주 지역 수동 검색에서 [코빌 풀스택 공고](https://m.saramin.co.kr/job-search/view?rec_idx=55691649)와 [타이드플로 Java/JSP 공고](https://m.saramin.co.kr/job-search/view?rec_idx=55693941)를 추가로 발견했다. 코빌의 플랫폼 원문은 광주 북구 근무, 정규직, 경력·학력 무관을 표시한다. 타이드플로의 [회사 채용 안내](https://www.tideflo.com/recruit/welfare)는 백엔드 직무와 사람인 지원 링크를 표시하지만 해당 공고의 개별 조건을 직접 확인해 주지는 않는다. 두 URL은 `GWANGJU_JEONNAM` 후보로 보관했고, 사람인은 [공식 API 이용 주의사항](https://oapi.saramin.co.kr/caution)에 접근키 발급과 사용 제한이 명시돼 있어 `POLICY_UNCONFIRMED`·비활성 출처로 등록했다. 기업 원본과 반복 수집 허용 여부가 확인되지 않아 발송하지 않았다. 운영 대기열은 11건에서 13건으로 늘었으며 DB 백업과 무결성을 확인했다.
 
 사람인과 잡코리아 검색 URL은 추적 매개변수와 모바일/PC 주소가 달라도 공고 ID가 같으면 하나의 검증 대기 후보로 정규화한다. 기존 대기열은 스키마 v12 마이그레이션에서 같은 ID를 병합하며, 소유자가 거절한 상태를 우선 보존한다. 승인되지 않은 플랫폼의 자동 수집과 공고 발송은 계속 비활성이다.
+
+## 판교 채용판 위치 추출(2026-12-08)
+
+[네오위즈 공식 채용 페이지](https://www.neowiz.com/kr/career)는 [Lever 채용판](https://jobs.lever.co/neowiz)의 원본 지원 링크를 제공한다. [네오위즈 공식 공시 자료](https://cdn.neowiz.com/neowiz-site/assets/periodic-report/%282025.11.14%29-%281%29-4mb8z0pl.pdf)는 회사 실체를 확인해 준다. Lever API의 `categories.location`은 일부 공고에서 지명 대신 `NEOWIZ`로 표시하지만, 각 공고의 `additionalPlain`에는 `[근무장소] 네오위즈 본사 (판교)`가 명시돼 있다. 국가 코드가 `KR`이고 원본 공고의 별도 근무지 항목에 국내 지명이 있는 경우에만 이를 근무지로 사용하도록 수정했다. 회사 본사 정보만으로 개별 공고 위치를 추정하지 않는다.
+
+같은 시점의 격리 DB 비교에서 기존 수집기는 발견 0건이었고 수정 후에는 판교 근무 한국어 원본 14건을 발견·검증했다. 적격 0건, 조건 제외 12건, 고용 정보 미확인 2건, API 오류 0건이었다. 확인 시점의 18개 API 레코드 중 해외 근무 2건과 개별 근무지 미확인 2건은 국내 공고로 집계하지 않았다. 적격 수치를 늘리기 위해 조건을 완화하지 않았다.
