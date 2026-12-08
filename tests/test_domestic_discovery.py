@@ -56,6 +56,11 @@ def test_company_origin_requires_source_specific_first_party_evidence():
     assert employer_origin("lever:neowiz") == "DOMESTIC"
     assert employer_origin("lever:clovirtualfashion") == "DOMESTIC"
     assert employer_origin("lever:palantir") == "INTERNATIONAL"
+    assert employer_origin("greenhouse:gitlab") == "INTERNATIONAL"
+    assert employer_origin("greenhouse:moloco") == "INTERNATIONAL"
+    assert employer_origin("lever:xsolla") == "INTERNATIONAL"
+    assert employer_origin("workable:lvis-team") == "INTERNATIONAL"
+    assert employer_origin("lever:gausslabs") == "UNKNOWN"
     assert employer_origin("greenhouse:unknown") == "UNKNOWN"
     assert all(evidence.startswith("https://") for _, evidence in ORIGIN_EVIDENCE.values())
 
