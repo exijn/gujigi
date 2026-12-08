@@ -38,7 +38,47 @@ def test_candidate_url_canonicalization():
     assert candidate_url("https://apply.workable.com/lunit/j/ABC1234567/?source=search") == (
         "https://apply.workable.com/j/ABC1234567"
     )
+    assert (
+        candidate_url(
+            "https://www.saramin.co.kr/zf_user/jobs/relay/view?rec_idx=55691649&searchword=java"
+        )
+        == "https://m.saramin.co.kr/job-search/view?rec_idx=55691649"
+    )
+    assert candidate_url("https://m.saramin.co.kr/job-search/view?rec_idx=55691649") == (
+        "https://m.saramin.co.kr/job-search/view?rec_idx=55691649"
+    )
+    assert candidate_url("https://m.jobkorea.co.kr/Recruit/GI_Read/50485603?sc=640") == (
+        "https://www.jobkorea.co.kr/Recruit/GI_Read/50485603"
+    )
+    assert candidate_url("https://careers.example.com/jobs/1?tracking=x") == (
+        "https://careers.example.com/jobs/1?tracking=x"
+    )
     assert board_identity("https://apply.workable.com/lunit/j/ABC1234567/") == ("workable", "lunit")
+
+
+@pytest.mark.asyncio
+async def test_platform_candidate_deduplication_and_legacy_migration(tmp_path):
+    store = Store(tmp_path / "platform-candidates.db")
+    await store.initialize()
+    first = "https://www.saramin.co.kr/zf_user/jobs/relay/view?rec_idx=55691649&searchword=java"
+    second = "https://m.saramin.co.kr/job-search/view?rec_idx=55691649"
+    assert await store.queue_candidate(first, "Example", "Backend", "saramin") == "PENDING"
+    assert await store.queue_candidate(second, "Example", "Backend", "saramin") == "PENDING"
+    assert await store.candidate_pending_count() == 1
+    async with store.connect() as db:
+        await db.execute("DELETE FROM schema_migrations WHERE version=12")
+        await db.execute("UPDATE candidate_queue SET url=?", (first,))
+        await db.execute(
+            "INSERT INTO candidate_queue(url,company,title,source_name,status,location_region) "
+            "VALUES(?,?,?,?,'REJECTED','GWANGJU_JEONNAM')",
+            (second, "Example", "Backend", "saramin"),
+        )
+        await db.commit()
+    await store.initialize()
+    async with store.connect() as db:
+        rows = await db.execute_fetchall("SELECT url,status,location_region FROM candidate_queue")
+        assert [tuple(row) for row in rows] == [(second, "REJECTED", "GWANGJU_JEONNAM")]
+    assert await store.queue_candidate(first, "Example", "Backend", "saramin") == "REJECTED"
 
 
 @pytest.mark.parametrize(

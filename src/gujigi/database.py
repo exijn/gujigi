@@ -288,6 +288,50 @@ class Store:
                 except Exception:
                     await db.rollback()
                     raise
+            versions = await db.execute_fetchall("SELECT MAX(version) FROM schema_migrations")
+            if versions[0][0] < 12:
+                from .ai_candidates import candidate_url
+
+                await db.execute("BEGIN IMMEDIATE")
+                try:
+                    rows = await db.execute_fetchall(
+                        "SELECT id,url,status,location_region FROM candidate_queue ORDER BY id"
+                    )
+                    groups = {}
+                    for row in rows:
+                        try:
+                            normalized = candidate_url(row[1])
+                        except ValueError:
+                            normalized = row[1]
+                        groups.setdefault(normalized, []).append(row)
+                    for normalized, members in groups.items():
+                        winner = min(
+                            members,
+                            key=lambda row: (
+                                {"REJECTED": 0, "VERIFIED": 1, "PENDING": 2}.get(row[2], 3),
+                                row[0],
+                            ),
+                        )
+                        regions = {row[3] for row in members if row[3] != "UNKNOWN"}
+                        region = (
+                            regions.pop()
+                            if len(regions) == 1
+                            else ("MULTI_REGION" if regions else "UNKNOWN")
+                        )
+                        for row in members:
+                            if row[0] != winner[0]:
+                                await db.execute(
+                                    "DELETE FROM candidate_queue WHERE id=?", (row[0],)
+                                )
+                        await db.execute(
+                            "UPDATE candidate_queue SET url=?,location_region=? WHERE id=?",
+                            (normalized, region, winner[0]),
+                        )
+                    await db.execute("INSERT INTO schema_migrations(version) VALUES(12)")
+                    await db.commit()
+                except Exception:
+                    await db.rollback()
+                    raise
 
     async def claim_codex_run(self, local_date: str, phase: str, trigger: str, deep: bool):
         if phase not in {"baseline", "expanded"}:
@@ -749,6 +793,9 @@ class Store:
         *,
         region: str = "UNKNOWN",
     ):
+        from .ai_candidates import candidate_url
+
+        url = candidate_url(url)
         if region not in (*REGIONS, "UNKNOWN", "MULTI_REGION"):
             raise ValueError("invalid candidate region")
         async with self.connect() as db:

@@ -2,7 +2,7 @@
 
 import ipaddress
 import re
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import parse_qs, urlsplit, urlunsplit
 
 from .codex_worker import Candidate
 from .models import Job
@@ -53,6 +53,17 @@ def candidate_url(value: str) -> str:
             and re.fullmatch(r"[A-Za-z0-9]{5,20}", segments[2])
         ):
             return f"https://apply.workable.com/j/{segments[2]}"
+    if host in {"m.saramin.co.kr", "www.saramin.co.kr"} and parts.path in {
+        "/job-search/view",
+        "/zf_user/jobs/relay/view",
+    }:
+        ids = parse_qs(parts.query).get("rec_idx", [])
+        if len(ids) == 1 and re.fullmatch(r"[0-9]{1,15}", ids[0]):
+            return f"https://m.saramin.co.kr/job-search/view?rec_idx={ids[0]}"
+    if host in {"m.jobkorea.co.kr", "www.jobkorea.co.kr"}:
+        match = re.fullmatch(r"/Recruit/GI_Read/([0-9]{1,15})/?", parts.path, re.IGNORECASE)
+        if match:
+            return f"https://www.jobkorea.co.kr/Recruit/GI_Read/{match[1]}"
     query = (
         ""
         if host in {"job-boards.greenhouse.io", "boards.greenhouse.io", "jobs.lever.co"}
