@@ -52,7 +52,7 @@ AI가 찾은 [포스타입 Ninehire 백엔드 공고](https://postype.ninehire.s
 
 ## 추가 국내 채용판 검증(2026-12-08)
 
-[클로버추얼패션 공식 채용 페이지](https://www.clovirtualfashion-careers.com/careers)가 [Lever 원본 채용판](https://jobs.lever.co/clovirtualfashion)으로 직접 연결된다. 공개 Lever API 응답에서 서울 근무 한국어 백엔드 공고 1건을 확인했다. [원본 공고](https://jobs.lever.co/clovirtualfashion/d416be5a-0cd9-4e8e-aac1-17432c72a12d)의 필수 경력이 7년 이상이므로 기존 자격 정책에 따라 제외했다. 공고 언어와 근무지만으로 기업 국적을 추정하지 않아 분류는 `UNKNOWN`으로 유지했다.
+[클로버추얼패션 공식 채용 페이지](https://www.clovirtualfashion-careers.com/careers)가 [Lever 원본 채용판](https://jobs.lever.co/clovirtualfashion)으로 직접 연결된다. 공개 Lever API 응답에서 서울 근무 한국어 백엔드 공고 1건을 확인했다. [원본 공고](https://jobs.lever.co/clovirtualfashion/d416be5a-0cd9-4e8e-aac1-17432c72a12d)의 필수 경력이 7년 이상이므로 기존 자격 정책에 따라 제외했다. 초기 조사에서는 공고 언어와 근무지만으로 기업 국적을 추정하지 않아 분류를 `UNKNOWN`으로 유지했다. 이후 [회사 공식 소개](https://www.clovirtualfashion-careers.com/)에서 2009년 서울에서 시작했다는 근거를 확인하고 `DOMESTIC`으로 정정했다.
 
 격리 DB와 운영 DB에서 각각 발견 1, 원본 확인 1, 적격 0, 경력 조건 제외 1, 오류 0으로 재현했다. 운영 DB의 `lever:clovirtualfashion`은 공식 채용 페이지를 출처 근거로 등록한 13번째 활성 채용판이며, 기존 대기 후보 11건과 공고 7건에는 변화가 없었다. 등록 전 SQLite 백업의 무결성을 확인하고 초기 수집을 수행했다. 새 알림이나 일일 요약은 발생하지 않았다. 다음 자동 수집부터 등록된 동적 채용판 경로로 이 출처를 다시 확인한다.
 

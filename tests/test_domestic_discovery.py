@@ -54,6 +54,7 @@ def test_language_is_independent_of_employer_nationality():
 def test_company_origin_requires_source_specific_first_party_evidence():
     assert employer_origin("greenhouse:krafton") == "DOMESTIC"
     assert employer_origin("lever:neowiz") == "DOMESTIC"
+    assert employer_origin("lever:clovirtualfashion") == "DOMESTIC"
     assert employer_origin("lever:palantir") == "INTERNATIONAL"
     assert employer_origin("greenhouse:unknown") == "UNKNOWN"
     assert all(evidence.startswith("https://") for _, evidence in ORIGIN_EVIDENCE.values())
