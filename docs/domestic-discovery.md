@@ -49,3 +49,9 @@
 검증 대기 후보 11건에는 모두 `source policy unconfirmed` 사유를 기록했다. 기록 중 일회성 DB 갱신과 봇 시작이 겹쳐 짧은 SQLite 잠금 오류가 발생했으며, 재시작 후 Discord 9개 채널에 재연결됐다. 이후 일시적인 잠금에 한해 시작 시 최대 3회 재시도하도록 수정했다. DB 무결성은 `ok`, 해당 날짜 요약은 1건, 발송 기록은 중복 없이 유지됐다.
 
 AI가 찾은 [포스타입 Ninehire 백엔드 공고](https://postype.ninehire.site/job_posting/4JWU06lV?jobPostingSource=jobKorea)는 공개 원문에 Java·Spring, 신입/경력, 정규직, 서울 근무가 보인다. 현재 [포스타입 공식 채용 목록](https://about.postype.com/apply)에도 같은 공고가 표시된다. 하지만 [Ninehire 공식 API 설명](https://guide.ninehire.com/ko/articles/14664598-api-%EC%97%B0%EB%8F%99)은 회사 워크스페이스 권한을 전제로 하고, 반복 자동 수집 권한은 확인되지 않았다. `ninehire:postype`은 근거 URL과 함께 `POLICY_UNCONFIRMED`·비활성으로 등록했고 공고 후보는 대기 상태로 유지했다.
+
+## 추가 국내 채용판 검증(2026-12-08)
+
+[클로버추얼패션 공식 채용 페이지](https://www.clovirtualfashion-careers.com/careers)가 [Lever 원본 채용판](https://jobs.lever.co/clovirtualfashion)으로 직접 연결된다. 공개 Lever API 응답에서 서울 근무 한국어 백엔드 공고 1건을 확인했다. [원본 공고](https://jobs.lever.co/clovirtualfashion/d416be5a-0cd9-4e8e-aac1-17432c72a12d)의 필수 경력이 7년 이상이므로 기존 자격 정책에 따라 제외했다. 공고 언어와 근무지만으로 기업 국적을 추정하지 않아 분류는 `UNKNOWN`으로 유지했다.
+
+격리 DB와 운영 DB에서 각각 발견 1, 원본 확인 1, 적격 0, 경력 조건 제외 1, 오류 0으로 재현했다. 운영 DB의 `lever:clovirtualfashion`은 공식 채용 페이지를 출처 근거로 등록한 13번째 활성 채용판이며, 기존 대기 후보 11건과 공고 7건에는 변화가 없었다. 등록 전 SQLite 백업의 무결성을 확인하고 초기 수집을 수행했다. 새 알림이나 일일 요약은 발생하지 않았다. 다음 자동 수집부터 등록된 동적 채용판 경로로 이 출처를 다시 확인한다.
