@@ -85,7 +85,16 @@ SCHEMA = {
             "items": {
                 "type": "object",
                 "properties": CANDIDATE_PROPERTIES,
-                "required": ["company", "title", "url"],
+                # OpenAI's strict structured-output mode requires `required` to list EVERY
+                # key in `properties` when additionalProperties is false -- a field is made
+                # "optional" by giving it a nullable type (["string","null"]), not by
+                # omitting it from `required`. Omitting company/title/url's 8 newer sibling
+                # fields here (a V1 defect, confirmed by directly reproducing a real Codex
+                # call: every invocation failed with HTTP 400 invalid_json_schema) silently
+                # broke every actual Codex invocation since the richer Candidate schema was
+                # introduced -- it was never caught because collect_once/_ai_passes treats
+                # "FAILED" as a normal, non-fatal collector outcome.
+                "required": list(CANDIDATE_PROPERTIES.keys()),
                 "additionalProperties": False,
             },
         }

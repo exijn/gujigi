@@ -243,3 +243,20 @@ async def test_process_once_preserves_large_valid_batch_instead_of_discarding_it
     result = Result.model_validate_json(result_path.read_text(encoding="utf-8"))
     assert result.status == "SUCCESS"
     assert len(result.candidates) == len(many_candidates)
+
+
+def test_structured_output_schema_satisfies_strict_mode_requirements():
+    """Critical regression: OpenAI's strict structured-output mode requires every key in
+    `properties` to also appear in `required` whenever additionalProperties is false --
+    an "optional" field must be expressed via a nullable type, not by omission from
+    `required`. Omitting 8 of 11 Candidate fields from `required` (a real V1 defect) caused
+    every actual Codex invocation to fail instantly with HTTP 400 invalid_json_schema --
+    confirmed by directly reproducing a live Codex call against production. This test
+    would have caught it without needing a live API call."""
+    from gujigi.codex_worker import CANDIDATE_PROPERTIES, SCHEMA
+
+    item_schema = SCHEMA["properties"]["candidates"]["items"]
+    assert item_schema["additionalProperties"] is False
+    assert set(item_schema["required"]) == set(CANDIDATE_PROPERTIES.keys())
+    assert SCHEMA["additionalProperties"] is False
+    assert set(SCHEMA["required"]) == set(SCHEMA["properties"].keys())
