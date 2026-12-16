@@ -50,6 +50,7 @@ class Summary:
     search_evidence_only: int = 0
     grade_counts: dict[str, int] = field(default_factory=dict)
     ai_search_events: int = 0
+    region_search_evidence_only: dict[str, int] = field(default_factory=dict)
 
 
 async def collect_once(store: Store, collectors) -> Summary:
@@ -73,11 +74,13 @@ async def collect_once(store: Store, collectors) -> Summary:
         summary.collector_status[name] = (
             "FAILED" if failed and not candidates else "PARTIAL_SUCCESS" if errors else "SUCCESS"
         )
+        # pending_discoveries is informational only (e.g. for /candidates list) and must
+        # NOT add to summary.discovered here: every candidate that becomes a Job is already
+        # counted exactly once below, and a collector that intentionally does not convert a
+        # candidate to a Job (e.g. a platform-policy block) must report it via invalid_rows
+        # instead, or it is correctly not counted at all. Counting it here as well previously
+        # double-counted every AI candidate that successfully became a SEARCH_EVIDENCE_ONLY job.
         invalid_rows = getattr(collector, "invalid_rows", {})
-        for source, count in getattr(collector, "pending_discoveries", {}).items():
-            metrics = summary.source_metrics.setdefault(source, {})
-            summary.discovered += count
-            metrics["discovered"] = metrics.get("discovered", 0) + count
         for source, reasons in invalid_rows.items():
             metrics = summary.source_metrics.setdefault(source, {})
             for reason, count in reasons.items():
@@ -110,13 +113,17 @@ async def collect_once(store: Store, collectors) -> Summary:
                 summary.invalid += 1
                 reject("insufficient_evidence", invalid=True)
                 continue
+            region = metric_region(job.location)
             if job.evidence_state == EvidenceState.SEARCH_EVIDENCE_ONLY:
                 summary.search_evidence_only += 1
+                metrics["search_evidence_only"] = metrics.get("search_evidence_only", 0) + 1
+                summary.region_search_evidence_only[region] = (
+                    summary.region_search_evidence_only.get(region, 0) + 1
+                )
             else:
                 summary.verified += 1
-            metrics["verified"] = metrics.get("verified", 0) + 1
-            region = metric_region(job.location)
-            summary.region_verified[region] = summary.region_verified.get(region, 0) + 1
+                metrics["verified"] = metrics.get("verified", 0) + 1
+                summary.region_verified[region] = summary.region_verified.get(region, 0) + 1
             language = posting_language(job.title, job.evidence)
             summary.posting_languages[language] = summary.posting_languages.get(language, 0) + 1
             origin = employer_origin(job.source)
@@ -125,7 +132,12 @@ async def collect_once(store: Store, collectors) -> Summary:
                 summary.rejected += 1
                 reject("owner_rejected_candidate")
                 continue
-            await store.verify_queued_url(str(job.url))
+            if job.evidence_state in (
+                EvidenceState.VERIFIED_ORIGINAL,
+                EvidenceState.VERIFIED_PLATFORM,
+            ):
+                # Authoritative board evidence, independent of whether storage below succeeds.
+                await store.verify_queued_url(str(job.url))
             if job.status == RecruitmentStatus.CLOSED:
                 existing_id = await store.find_job_id(job)
                 if existing_id is not None:
@@ -200,6 +212,9 @@ async def collect_once(store: Store, collectors) -> Summary:
                 summary.invalid += 1
                 reject("save_failed", invalid=True)
                 continue
+            if job.evidence_state == EvidenceState.SEARCH_EVIDENCE_ONLY:
+                # Only now has a Job actually been persisted -- not merely constructed.
+                await store.mark_candidate_stored(str(job.url))
             if created:
                 summary.created += 1
                 category = job.category.value

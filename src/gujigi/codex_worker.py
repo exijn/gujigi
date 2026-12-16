@@ -146,7 +146,10 @@ async def discover(
         schema.write_text(json.dumps(SCHEMA), encoding="utf-8")
         day = datetime.now(ZoneInfo("Asia/Seoul")).date()
         queries = search_plan(
-            day, expanded=expanded, weights=parse_weights(os.getenv("CODEX_REGION_WEIGHTS"))
+            day,
+            expanded=expanded,
+            weights=parse_weights(os.getenv("CODEX_REGION_WEIGHTS")),
+            query_count=plan["queries"],
         )
         prompt = (
             "한국어로 실제 모집 중인 대한민국 IT 채용공고를 웹에서 폭넓게 찾으세요. 이번 실행은 웹 검색 "

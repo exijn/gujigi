@@ -32,7 +32,15 @@ async def run(argv=None):
     parser = argparse.ArgumentParser(description="Gujigi recruitment collection")
     parser.add_argument(
         "command",
-        choices=["collect", "backfill", "bot", "backup", "preflight", "reevaluate-candidates"],
+        choices=[
+            "collect",
+            "backfill",
+            "bot",
+            "backup",
+            "preflight",
+            "reevaluate-candidates",
+            "reconcile-candidate-status",
+        ],
     )
     parser.add_argument("--database", default=os.getenv("DATABASE_PATH", "data/gujigi.db"))
     parser.add_argument("--target")
@@ -72,6 +80,12 @@ async def run(argv=None):
         summary = await collect_once(store, [ReevaluationCollector(rows, store)])
         print(json.dumps(summary.__dict__, ensure_ascii=False))
         return summary
+    if args.command == "reconcile-candidate-status":
+        store = Store(args.database)
+        await store.initialize()
+        corrected = await store.reconcile_candidate_delivery_status()
+        print(json.dumps({"corrected": corrected}))
+        return corrected
     store = Store(args.database)
     await store.initialize()
     boards = {}

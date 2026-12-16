@@ -4,6 +4,7 @@ import logging
 import time as time_module
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
+from typing import Literal
 from zoneinfo import ZoneInfo
 
 import discord
@@ -698,7 +699,12 @@ class GujigiBot(commands.Bot):
             )
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
-    async def collect_command(self, interaction: discord.Interaction, source: str | None = None):
+    async def collect_command(
+        self,
+        interaction: discord.Interaction,
+        source: str | None = None,
+        mode: Literal["ECONOMY", "NORMAL", "DEEP"] | None = None,
+    ):
         if not await self.management_allowed(interaction):
             return
         await interaction.response.defer(ephemeral=True)
@@ -711,10 +717,18 @@ class GujigiBot(commands.Bot):
         if source and source not in known_sources:
             await interaction.followup.send("알 수 없는 수집원입니다.", ephemeral=True)
             return
-        summary = await self.collect(source, manual=True)
+        if mode is not None and source is not None:
+            await interaction.followup.send(
+                "mode와 source는 동시에 사용할 수 없습니다.", ephemeral=True
+            )
+            return
+        summary = await self.collect(
+            source, manual=True, fresh_mode=mode, requested_by=interaction.user.id
+        )
         severity = "WARNING" if summary.failures or summary.pending else "SUCCESS"
+        mode_note = f" (신규 검색: {mode})" if mode else ""
         embed = notice_embed(
-            "수동 수집 결과",
+            f"수동 수집 결과{mode_note}",
             f"발견 {summary.discovered}건 · 원문 확인 {summary.verified}건 · "
             f"적격 {summary.eligible}건\n신규 발송 {summary.notified}건 · "
             f"중복 {summary.duplicate}건 · 오류 {summary.failures}건 · "
@@ -723,12 +737,22 @@ class GujigiBot(commands.Bot):
         )
         await interaction.followup.send(embed=embed, ephemeral=True)
 
-    async def collect(self, source: str | None = None, *, manual: bool = False):
+    async def collect(
+        self,
+        source: str | None = None,
+        *,
+        manual: bool = False,
+        fresh_mode: str | None = None,
+        requested_by: int | None = None,
+    ):
         async with self.run_lock:
             run_id = await self.store.start_manual_run() if manual else None
             try:
                 summary = await self._collect_locked(
-                    source, trigger="manual" if manual else "daily"
+                    source,
+                    trigger="manual" if manual else "daily",
+                    fresh_mode=fresh_mode,
+                    requested_by=requested_by,
                 )
             except asyncio.CancelledError:
                 if run_id is not None:
@@ -746,7 +770,14 @@ class GujigiBot(commands.Bot):
                 )
             return summary
 
-    async def _collect_locked(self, source: str | None, *, trigger: str = "manual"):
+    async def _collect_locked(
+        self,
+        source: str | None,
+        *,
+        trigger: str = "manual",
+        fresh_mode: str | None = None,
+        requested_by: int | None = None,
+    ):
         logger.info("collection started: source=%s", source or "all")
         enabled = {name for name, _, active in await self.store.source_rows() if active}
         board_rows = await self.store.board_rows()
@@ -809,7 +840,12 @@ class GujigiBot(commands.Bot):
             elif kind == "workable":
                 collectors.append(WorkableCollector({company: token}))
         summary = await collect_once(self.store, collectors)
-        await self._ai_passes(summary, collectors, source=source, trigger=trigger)
+        if fresh_mode is not None:
+            await self.fresh_research(
+                summary, collectors, mode=fresh_mode, requested_by=requested_by
+            )
+        else:
+            await self._ai_passes(summary, collectors, source=source, trigger=trigger)
         destinations = {
             category: self.channels_by_name[name] for category, name in DESTINATIONS.items()
         }
@@ -920,9 +956,27 @@ class GujigiBot(commands.Bot):
                         )
                 summary.ai_search_events += search_events
                 duration = round(time_module.monotonic() - started, 2)
+                from .worker_spool import MAX_RESULT_BYTES
+
                 payload = json.dumps([item.model_dump(mode="json") for item in candidates])
-                if len(payload.encode("utf-8")) > 64_000:
-                    status, payload, candidates, reason = "INVALID", "[]", [], "result too large"
+                if len(payload.encode("utf-8")) > MAX_RESULT_BYTES:
+                    # Preserve as many validated candidates as fit instead of discarding an
+                    # entire successful batch (V1 defect 5.3).
+                    kept = list(candidates)
+                    while (
+                        kept
+                        and len(
+                            json.dumps([item.model_dump(mode="json") for item in kept]).encode(
+                                "utf-8"
+                            )
+                        )
+                        > MAX_RESULT_BYTES
+                    ):
+                        kept.pop()
+                    dropped = len(candidates) - len(kept)
+                    candidates = kept
+                    payload = json.dumps([item.model_dump(mode="json") for item in candidates])
+                    reason = f"persisted {len(kept)}, dropped {dropped} over transport limit"[:300]
                 await self.store.finish_codex_run(
                     local_date, phase, status, payload, duration, reason
                 )
@@ -941,83 +995,169 @@ class GujigiBot(commands.Bot):
             from .codex_worker import Candidate
 
             candidates = [Candidate.model_validate(item) for item in json.loads(candidate_payload)]
-            summary.ai_discovered_candidates += len(candidates)
-            unique = set()
-            for item in candidates:
-                try:
-                    unique.add(candidate_url(str(item.url)))
-                except ValueError:
-                    pass
-            summary.ai_unique_candidates += len(unique)
-            requested_boards = set()
-            for item in candidates:
-                try:
-                    candidate_url(str(item.url))
-                    identity = board_identity(str(item.url))
-                    if identity:
-                        requested_boards.add(f"{identity[0]}:{identity[1]}")
-                except ValueError:
-                    continue
-            approved = [
-                item
-                for item in ordinary_collectors
-                if collector_source_ids([item]) & requested_boards
-            ]
-            known_boards = {row[0] for row in await self.store.board_rows()}
-            summary.ai_new_boards += len(requested_boards - known_boards)
-            for name, token, active in await self.store.board_rows():
-                if (
-                    name not in requested_boards
-                    or name in configured_ids
-                    or name.split(":", 1)[0] not in enabled
-                ):
-                    continue
-                if active and name.startswith("greenhouse:"):
-                    approved.append(GreenhouseCollector({board_labels.get(name, token): token}))
-                elif active and name.startswith("lever:"):
-                    approved.append(LeverCollector({board_labels.get(name, token): token}))
-                elif active and name.startswith("workable:"):
-                    approved.append(WorkableCollector({board_labels.get(name, token): token}))
-            evidence_collector = VerifiedCandidateCollector(candidates, approved, self.store)
-            verified = await collect_once(
-                self.store,
-                [evidence_collector, SearchEvidenceCollector(evidence_collector, self.store)],
+            await self._merge_ai_candidates_into_summary(
+                summary,
+                candidates,
+                ordinary_collectors,
+                configured_ids,
+                enabled,
+                board_labels,
+                name,
             )
-            summary.ai_verified_postings += verified.verified
-            summary.ai_new_eligible += verified.created
-            for field in (
-                "region_verified",
-                "region_eligible",
-                "posting_languages",
-                "employer_origins",
+            summary.collector_status[name] = summary.collector_status.get(name, status)
+
+    async def _merge_ai_candidates_into_summary(
+        self, summary, candidates, ordinary_collectors, configured_ids, enabled, board_labels, name
+    ):
+        """Shared by both the daily-cached research loop and a fresh manual research run."""
+        summary.ai_discovered_candidates += len(candidates)
+        unique = set()
+        for item in candidates:
+            try:
+                unique.add(candidate_url(str(item.url)))
+            except ValueError:
+                pass
+        summary.ai_unique_candidates += len(unique)
+        requested_boards = set()
+        for item in candidates:
+            try:
+                candidate_url(str(item.url))
+                identity = board_identity(str(item.url))
+                if identity:
+                    requested_boards.add(f"{identity[0]}:{identity[1]}")
+            except ValueError:
+                continue
+        approved = [
+            item for item in ordinary_collectors if collector_source_ids([item]) & requested_boards
+        ]
+        known_boards = {row[0] for row in await self.store.board_rows()}
+        summary.ai_new_boards += len(requested_boards - known_boards)
+        for board_name, token, active in await self.store.board_rows():
+            if (
+                board_name not in requested_boards
+                or board_name in configured_ids
+                or board_name.split(":", 1)[0] not in enabled
             ):
-                target = getattr(summary, field)
-                for key, count in getattr(verified, field).items():
-                    target[key] = target.get(key, 0) + count
-            for field in (
-                "discovered",
-                "verified",
-                "eligible",
-                "created",
-                "duplicate",
-                "rejected",
-                "invalid",
-                "failures",
-                "closed",
-                "search_evidence_only",
+                continue
+            if active and board_name.startswith("greenhouse:"):
+                approved.append(GreenhouseCollector({board_labels.get(board_name, token): token}))
+            elif active and board_name.startswith("lever:"):
+                approved.append(LeverCollector({board_labels.get(board_name, token): token}))
+            elif active and board_name.startswith("workable:"):
+                approved.append(WorkableCollector({board_labels.get(board_name, token): token}))
+        evidence_collector = VerifiedCandidateCollector(candidates, approved, self.store)
+        verified = await collect_once(
+            self.store,
+            [evidence_collector, SearchEvidenceCollector(evidence_collector, self.store)],
+        )
+        summary.ai_verified_postings += verified.verified
+        summary.ai_new_eligible += verified.created
+        for field in (
+            "region_verified",
+            "region_eligible",
+            "posting_languages",
+            "employer_origins",
+        ):
+            target = getattr(summary, field)
+            for key, count in getattr(verified, field).items():
+                target[key] = target.get(key, 0) + count
+        for field in (
+            "discovered",
+            "verified",
+            "eligible",
+            "created",
+            "duplicate",
+            "rejected",
+            "invalid",
+            "failures",
+            "closed",
+            "search_evidence_only",
+        ):
+            setattr(summary, field, getattr(summary, field) + getattr(verified, field))
+        summary.updated_ids.extend(verified.updated_ids)
+        for reason, count in verified.rejection_reasons.items():
+            summary.rejection_reasons[reason] = summary.rejection_reasons.get(reason, 0) + count
+        for source_name, counts in verified.source_metrics.items():
+            target = summary.source_metrics.setdefault(source_name, {})
+            for metric, count in counts.items():
+                target[metric] = target.get(metric, 0) + count
+        for grade, count in verified.grade_counts.items():
+            summary.grade_counts[grade] = summary.grade_counts.get(grade, 0) + count
+        summary.collector_status[name] = verified.collector_status.get(
+            "codex", summary.collector_status.get(name)
+        )
+        summary.pending = verified.pending
+
+    async def fresh_research(
+        self, summary, ordinary_collectors, *, mode: str, requested_by: int | None
+    ):
+        """An explicit, owner-requested research run that never reuses today's automatic
+        daily cache (V1 defect 5.2) -- each call gets its own run_id and genuinely invokes
+        Codex again, independent of whatever codex_discovery_runs already holds for today."""
+        import uuid
+
+        from .codex_worker import RESEARCH_MODES
+
+        configured_ids = collector_source_ids(ordinary_collectors)
+        enabled = {name for name, _, active in await self.store.source_rows() if active}
+        board_labels = await self.store.board_labels()
+        if self.codex_spool is None:
+            summary.collector_status["codex_manual"] = "DISABLED"
+            return summary
+        readiness = worker_health(self.codex_spool)
+        run_id = uuid.uuid4().hex
+        await self.store.start_manual_research_run(run_id, mode, requested_by)
+        started = time_module.monotonic()
+        if readiness != "READY":
+            status, candidates, reason, search_events = readiness, [], readiness, 0
+        else:
+            try:
+                keywords = [word for _, word in await self.store.keywords()]
+                exclude_companies = await self.store.recent_candidate_companies(40)
+                result = await submit(
+                    self.codex_spool,
+                    mode=mode,
+                    keywords=keywords,
+                    exclude_companies=exclude_companies,
+                    timeout=RESEARCH_MODES[mode]["timeout"] + 30,
+                )
+                status, candidates = result.status, result.candidates
+                reason = getattr(result, "reason", "")
+                search_events = getattr(result, "web_search_events", 0)
+            except (OSError, ValueError, TimeoutError) as exc:
+                status, candidates, reason, search_events = "FAILED", [], type(exc).__name__, 0
+        summary.ai_search_events += search_events
+        duration = round(time_module.monotonic() - started, 2)
+        from .worker_spool import MAX_RESULT_BYTES
+
+        payload = json.dumps([item.model_dump(mode="json") for item in candidates])
+        if len(payload.encode("utf-8")) > MAX_RESULT_BYTES:
+            kept = list(candidates)
+            while (
+                kept
+                and len(json.dumps([item.model_dump(mode="json") for item in kept]).encode("utf-8"))
+                > MAX_RESULT_BYTES
             ):
-                setattr(summary, field, getattr(summary, field) + getattr(verified, field))
-            summary.updated_ids.extend(verified.updated_ids)
-            for reason, count in verified.rejection_reasons.items():
-                summary.rejection_reasons[reason] = summary.rejection_reasons.get(reason, 0) + count
-            for source_name, counts in verified.source_metrics.items():
-                target = summary.source_metrics.setdefault(source_name, {})
-                for metric, count in counts.items():
-                    target[metric] = target.get(metric, 0) + count
-            for grade, count in verified.grade_counts.items():
-                summary.grade_counts[grade] = summary.grade_counts.get(grade, 0) + count
-            summary.collector_status[name] = verified.collector_status.get("codex", status)
-            summary.pending = verified.pending
+                kept.pop()
+            candidates = kept
+            payload = json.dumps([item.model_dump(mode="json") for item in candidates])
+        await self.store.finish_manual_research_run(run_id, status, payload, duration, reason)
+        summary.collector_status["codex_manual"] = status
+        summary.ai_duration_seconds += duration
+        if status != "SUCCESS":
+            summary.ai_failure_reasons["codex_manual"] = reason or status
+            summary.failures += 1
+            return summary
+        await self._merge_ai_candidates_into_summary(
+            summary,
+            candidates,
+            ordinary_collectors,
+            configured_ids,
+            enabled,
+            board_labels,
+            "codex_manual",
+        )
+        return summary
 
     async def refresh_existing_presentation(self) -> bool:
         """One bounded, idempotent refresh of bot-owned messages in mapped channels."""

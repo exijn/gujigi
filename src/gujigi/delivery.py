@@ -81,6 +81,9 @@ async def deliver_pending(
             uncertain += 1
         else:
             await store.mark_sent(job_id, destination, message.id)
+            if job.evidence_state == EvidenceState.SEARCH_EVIDENCE_ONLY:
+                # Only now has the candidate actually reached Discord, not merely been stored.
+                await store.mark_candidate_delivered(str(job.url))
             sent += 1
             sent_per_channel[destination] = sent_per_channel.get(destination, 0) + 1
     return sent, uncertain

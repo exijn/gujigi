@@ -1,4 +1,9 @@
-"""Small, rotating Korean-first query groups within one Codex execution."""
+"""Research task planning: combines region and role-group rotation into search queries.
+
+The number of queries actually produced is driven by the caller's research mode
+(codex_worker.RESEARCH_MODES["queries"]), not a fixed constant -- this is what connects
+ECONOMY/NORMAL/DEEP to the actual executed plan instead of only changing prompt wording.
+"""
 
 from datetime import date
 
@@ -27,6 +32,61 @@ QUERIES = {
     ),
 }
 
+# Role-group search effort preferences (spec 6.2). Configurable allocation of research
+# effort, not a delivery quota or an exclusion rule -- a role not drawn this run is simply
+# not searched for this run, never excluded from qualification or delivery.
+ROLE_GROUP_ORDER = (
+    "JVM_BACKEND",
+    "GENERAL_BACKEND",
+    "JUNIOR_DEGREE_FLEX",
+    "INTERNSHIP",
+    "PM_PLANNING",
+    "DEVOPS_CLOUD",
+    "FULLSTACK_SI",
+    "AI_OTHER",
+)
+DEFAULT_ROLE_WEIGHTS = (30, 20, 15, 10, 10, 7, 5, 3)
+ROLE_QUERIES = {
+    "JVM_BACKEND": (
+        "Java 백엔드 개발자 채용",
+        "Kotlin Spring Boot 백엔드 개발자 채용",
+        "Spring Boot 서버 개발자 채용",
+    ),
+    "GENERAL_BACKEND": (
+        "백엔드 서버 개발자 채용",
+        "API 개발자 채용",
+        "서버 개발자 신입 채용",
+    ),
+    "JUNIOR_DEGREE_FLEX": (
+        "학력무관 개발자 채용",
+        "신입 소프트웨어 개발자 채용",
+        "경력무관 개발자 채용",
+    ),
+    "INTERNSHIP": (
+        "백엔드 개발 인턴 채용",
+        "소프트웨어 개발 인턴 채용",
+        "개발 인턴십 채용",
+    ),
+    "PM_PLANNING": (
+        "테크니컬 PM 채용",
+        "프로덕트 매니저 채용",
+        "서비스 기획자 채용",
+    ),
+    "DEVOPS_CLOUD": (
+        "DevOps 엔지니어 채용",
+        "클라우드 엔지니어 채용",
+        "인프라 엔지니어 채용",
+    ),
+    "FULLSTACK_SI": (
+        "풀스택 개발자 채용",
+        "SI SM 개발자 채용",
+    ),
+    "AI_OTHER": (
+        "AI 애플리케이션 개발자 채용",
+        "개발 자동화 엔지니어 채용",
+    ),
+}
+
 
 def parse_weights(value: str | None) -> tuple[int, ...]:
     if not value:
@@ -44,36 +104,72 @@ def parse_weights(value: str | None) -> tuple[int, ...]:
     return weights
 
 
-def search_plan(
-    day: date, *, expanded: bool = False, weights: tuple[int, ...] = DEFAULT_WEIGHTS
-) -> tuple[str, ...]:
-    """Three grouped searches; weights guide search effort, never eligibility."""
-    if len(weights) != 5 or any(weight < 0 for weight in weights) or sum(weights) != 100:
-        raise ValueError("invalid Codex region weights")
-    # Smooth weighted rotation gives each region its configured share over time.
+def _weighted_rotation(weights: tuple[int, ...], length: int = 20) -> list[int]:
+    """Smooth weighted round-robin: each index gets its configured share over `length` slots."""
     scores = [0] * len(weights)
     slots = []
-    for _ in range(20):
+    for _ in range(length):
         scores = [score + weight for score, weight in zip(scores, weights, strict=True)]
         chosen = max(range(len(weights)), key=lambda index: scores[index])
-        slots.append(REGION_ORDER[chosen])
+        slots.append(chosen)
         scores[chosen] -= 100
-    if not slots:
+    return slots
+
+
+def search_plan(
+    day: date,
+    *,
+    expanded: bool = False,
+    weights: tuple[int, ...] = DEFAULT_WEIGHTS,
+    role_weights: tuple[int, ...] = DEFAULT_ROLE_WEIGHTS,
+    query_count: int = 3,
+) -> tuple[str, ...]:
+    """Produce up to `query_count` distinct region+role combined queries.
+
+    `query_count` is normally codex_worker.RESEARCH_MODES[mode]["queries"] (2/6/12 for
+    ECONOMY/NORMAL/DEEP) -- this is what makes the research mode actually change how broadly
+    the plan searches, not just the prompt's advisory wording.
+    """
+    if len(weights) != 5 or any(weight < 0 for weight in weights) or sum(weights) != 100:
+        raise ValueError("invalid Codex region weights")
+    if (
+        len(role_weights) != len(ROLE_GROUP_ORDER)
+        or any(weight < 0 for weight in role_weights)
+        or sum(role_weights) != 100
+    ):
+        raise ValueError("invalid Codex role-group weights")
+    if query_count < 1:
         return ()
-    offset = day.toordinal() * 3 + (3 if expanded else 0)
-    selected = [slots[(offset + step) % len(slots)] for step in range(3)]
-    baseline_queries = set(search_plan(day, weights=weights)) if expanded else set()
-    queries = []
-    for step, region in enumerate(selected):
-        options = QUERIES[region]
-        start = (day.toordinal() + step + int(expanded)) % len(options)
-        query = next(
-            (
-                options[(start + offset) % len(options)]
-                for offset in range(len(options))
-                if options[(start + offset) % len(options)] not in baseline_queries
-            ),
-            options[start],
-        )
+    region_slots = _weighted_rotation(weights, max(20, query_count))
+    role_slots = _weighted_rotation(role_weights, max(20, query_count))
+    baseline_queries = (
+        set(search_plan(day, weights=weights, role_weights=role_weights, query_count=query_count))
+        if expanded
+        else set()
+    )
+    base_offset = day.toordinal() * query_count + (query_count if expanded else 0)
+    queries: list[str] = []
+    seen: set[str] = set()
+    for step in range(query_count):
+        query = None
+        for attempt in range(len(region_slots)):
+            offset = base_offset + step + attempt
+            region = REGION_ORDER[region_slots[offset % len(region_slots)]]
+            role = ROLE_GROUP_ORDER[role_slots[offset % len(role_slots)]]
+            region_options = QUERIES[region]
+            role_options = ROLE_QUERIES[role]
+            region_phrase = region_options[(day.toordinal() + step + attempt) % len(region_options)]
+            role_phrase = role_options[(day.toordinal() + step + attempt) % len(role_options)]
+            candidate = f"{region_phrase} / {role_phrase}"
+            if candidate not in baseline_queries and candidate not in seen:
+                query = candidate
+                break
+        if query is None:
+            # Every rotation slot collided with the baseline or an already-picked query;
+            # keep the original (still valid, just not guaranteed distinct) rather than drop it.
+            region = REGION_ORDER[region_slots[(base_offset + step) % len(region_slots)]]
+            role = ROLE_GROUP_ORDER[role_slots[(base_offset + step) % len(role_slots)]]
+            query = f"{QUERIES[region][0]} / {ROLE_QUERIES[role][0]}"
+        seen.add(query)
         queries.append(query)
     return tuple(queries)

@@ -1,4 +1,5 @@
 import asyncio
+import json
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -212,9 +213,17 @@ async def test_search_evidence_collector_delivers_leftover_candidate(tmp_path):
     evidence_collector = VerifiedCandidateCollector(candidates, [], store)
     search_collector = SearchEvidenceCollector(evidence_collector, store)
     summary = await collect_once(store, [evidence_collector, search_collector])
+    assert summary.discovered == 1  # not 2: must not be double-counted across both collectors
     assert summary.search_evidence_only == 1
     assert summary.verified == 0
     assert summary.created == 1
+    assert summary.source_metrics == {
+        "codex-search:corporate:careers.pilsang.example": {
+            "discovered": 1,
+            "search_evidence_only": 1,
+            "eligible": 1,
+        }
+    }
     jobs, _ = await store.counts()
     assert jobs == 1
     saved = await store.job(1)
@@ -222,6 +231,12 @@ async def test_search_evidence_collector_delivers_leftover_candidate(tmp_path):
     assert saved.original_verified is False
     assert saved.recommendation_grade in {Grade.S, Grade.A, Grade.B, Grade.C}
     assert await store.candidate_pending_count() == 0
+    # Candidate lifecycle: STORED (persisted), not DELIVERED (not yet actually sent).
+    stored_row = await store.pending_candidates(10)
+    assert stored_row == []  # already resolved, no longer PENDING
+    async with store.connect() as db:
+        rows = await db.execute_fetchall("SELECT status FROM candidate_queue")
+    assert rows == [("STORED",)]
 
 
 @pytest.mark.asyncio
@@ -645,7 +660,10 @@ async def test_owner_rejected_candidate_stays_excluded_from_ai_and_ordinary_coll
 
 
 @pytest.mark.asyncio
-async def test_pending_ai_discovery_counts_by_source_without_verification(tmp_path):
+async def test_unconverted_ai_candidate_is_queued_but_not_double_counted(tmp_path):
+    """Without a follow-up SearchEvidenceCollector, an unmatched AI candidate is not yet a
+    Job at all, so it must not be counted as "discovered" here -- it stays queued (visible via
+    /candidates) and will be counted exactly once, later, if and when it becomes a Job."""
     store = Store(tmp_path / "pending-metrics.db")
     await store.initialize()
     candidate = Candidate(
@@ -653,21 +671,14 @@ async def test_pending_ai_discovery_counts_by_source_without_verification(tmp_pa
     )
     summary = await collect_once(store, [VerifiedCandidateCollector([candidate], [], store)])
     assert (summary.discovered, summary.verified, summary.eligible, summary.created) == (
-        1,
+        0,
         0,
         0,
         0,
     )
     assert summary.candidate_pending == 1
-    assert summary.source_metrics == {"candidate:careers.example.com": {"discovered": 1}}
-    assert (await store.source_statistics())[0] == (
-        "candidate:careers.example.com",
-        1,
-        0,
-        0,
-        0,
-        0,
-    )
+    assert summary.source_metrics == {}
+    assert await store.source_statistics() == []
 
 
 @pytest.mark.asyncio
@@ -897,3 +908,61 @@ async def test_backfill_progress_is_durable(tmp_path):
     reopened = Store(path)
     await reopened.initialize()
     assert await reopened.backfill_done("lever:example")
+
+
+@pytest.mark.asyncio
+async def test_fresh_research_never_replays_todays_automatic_cache(tmp_path):
+    """V1 defect 5.2: an explicit manual research request must perform genuinely new
+    discovery, independent of whatever codex_discovery_runs already cached for today."""
+    store = Store(tmp_path / "fresh-research.db")
+    await store.initialize()
+    day = datetime.now(KST).date().isoformat()
+    cached_candidate = Candidate(
+        company="CachedCo", title="Cached Backend", url="https://careers.cached.example/jobs/1"
+    )
+    assert await store.claim_codex_run(day, "baseline", "daily", False)
+    await store.finish_codex_run(
+        day,
+        "baseline",
+        "SUCCESS",
+        json.dumps([cached_candidate.model_dump(mode="json")]),
+        10.0,
+        "",
+    )
+    fresh_candidate = Candidate(
+        company="FreshCo", title="Fresh Backend", url="https://careers.fresh.example/jobs/1"
+    )
+    submitted_modes = []
+
+    async def fake_submit(_spool, *, mode, keywords, exclude_companies, timeout, **_kwargs):
+        submitted_modes.append(mode)
+        return SimpleNamespace(
+            status="SUCCESS", candidates=[fresh_candidate], reason="", web_search_events=4
+        )
+
+    import unittest.mock
+
+    with unittest.mock.patch.multiple(
+        "gujigi.bot", submit=fake_submit, worker_health=lambda _spool: "READY"
+    ):
+        bot = GujigiBot(store, {}, 42, None, codex_spool=tmp_path)
+        try:
+            summary = Summary()
+            await bot.fresh_research(summary, [], mode="NORMAL", requested_by=99)
+        finally:
+            await bot.close()
+    assert submitted_modes == ["NORMAL"]  # genuinely invoked Codex again, not a cache hit
+    assert summary.collector_status["codex_manual"] == "SUCCESS"
+    assert summary.ai_discovered_candidates == 1
+    jobs, _ = await store.counts()
+    assert jobs == 1
+    saved = await store.job(1)
+    assert saved.company == "FreshCo"  # the fresh result, not the cached CachedCo
+    # Today's automatic cache is untouched by the manual run.
+    cached = await store.codex_run(day, "baseline")
+    assert cached[0] == "SUCCESS"
+    assert "CachedCo" in cached[1]
+    runs = await store.latest_manual_research_runs()
+    assert len(runs) == 1
+    assert runs[0][1] == "NORMAL"
+    assert runs[0][2] == "SUCCESS"

@@ -3,7 +3,10 @@ from types import SimpleNamespace
 
 import pytest
 
+from gujigi.ai_candidates import SearchEvidenceCollector, VerifiedCandidateCollector
 from gujigi.bot import GujigiBot
+from gujigi.codex_worker import Candidate
+from gujigi.collection import collect_once
 from gujigi.database import Store
 from gujigi.delivery import deliver_pending
 from gujigi.models import Category, EvidenceState, Job, RecruitmentStatus
@@ -318,3 +321,34 @@ async def test_daily_summary_reconciles_uncertain_send(tmp_path):
         assert (await store.daily_summary("2026-12-04"))[0] == "SENT"
     finally:
         await bot.close()
+
+
+@pytest.mark.asyncio
+async def test_candidate_lifecycle_reaches_delivered_only_after_real_send(tmp_path):
+    """PENDING -> STORED (collect_once persists the Job) -> DELIVERED (deliver_pending
+    actually sends it) -- never DELIVERED merely because a Job object was constructed."""
+    store = Store(tmp_path / "lifecycle.db")
+    await store.initialize()
+    candidates = [
+        Candidate(
+            company="Pilsang",
+            title="Backend Developer",
+            url="https://careers.pilsang.example/jobs/55",
+            location="Seoul",
+            employment_type="정규직",
+        )
+    ]
+    evidence_collector = VerifiedCandidateCollector(candidates, [], store)
+    search_collector = SearchEvidenceCollector(evidence_collector, store)
+    await collect_once(store, [evidence_collector, search_collector])
+
+    async def status():
+        async with store.connect() as db:
+            rows = await db.execute_fetchall("SELECT status FROM candidate_queue")
+            return rows[0][0]
+
+    assert await status() == "STORED"
+    channel = Channel()
+    sent, _ = await deliver_pending(store, {"BACKEND": channel})
+    assert sent == 1
+    assert await status() == "DELIVERED"

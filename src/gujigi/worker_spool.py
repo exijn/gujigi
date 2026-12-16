@@ -14,6 +14,10 @@ from .codex_worker import Candidate, discover
 
 JOB_FILE = re.compile(r"^[0-9a-f]{32}\.json$")
 logger = logging.getLogger(__name__)
+# Raised from the old 64_000 B ceiling (sized for the original company/title/url-only
+# Candidate) to fit the richer V2 schema at up to 160 candidates -- still a hard ceiling,
+# not unlimited. Requests stay small and use the original, tighter default limit.
+MAX_RESULT_BYTES = 480_000
 
 
 class Request(BaseModel):
@@ -91,8 +95,8 @@ def spool_paths(root: Path) -> tuple[Path, Path]:
     return requests, results
 
 
-def publish(path: Path, payload: str) -> None:
-    if len(payload.encode("utf-8")) > 64_000:
+def publish(path: Path, payload: str, *, limit: int = 64_000) -> None:
+    if len(payload.encode("utf-8")) > limit:
         raise ValueError("worker result too large")
     temporary = path.with_name(f"{path.stem}.{uuid4().hex}.tmp")
     descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -102,6 +106,21 @@ def publish(path: Path, payload: str) -> None:
         os.replace(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+def fit_result_to_budget(result: Result, *, limit: int = MAX_RESULT_BYTES) -> Result:
+    """Preserve as many validated candidates as fit, instead of discarding a successful
+    batch entirely because it slightly exceeds the transport limit (V1 defect 5.3)."""
+    if len(result.model_dump_json().encode("utf-8")) <= limit:
+        return result
+    kept = list(result.candidates)
+    while (
+        kept
+        and len(result.model_copy(update={"candidates": kept}).model_dump_json().encode("utf-8"))
+        > limit
+    ):
+        kept.pop()
+    return result.model_copy(update={"candidates": kept})
 
 
 def clean_stale(root: Path, *, max_age_seconds: int = 86_400) -> int:
@@ -150,7 +169,7 @@ async def submit(
             if result_path.is_symlink():
                 raise ValueError("worker result is a symlink")
             if result_path.is_file():
-                if result_path.stat().st_size > 64_000:
+                if result_path.stat().st_size > MAX_RESULT_BYTES:
                     raise ValueError("worker result too large")
                 result = Result.model_validate_json(result_path.read_text(encoding="utf-8"))
                 if result.id != request.id:
@@ -199,13 +218,18 @@ async def process_once(root: Path, auth_directory: Path) -> int:
             web_search_events=web_search_events,
         )
         if path.exists():
-            payload = result.model_dump_json()
-            if len(payload.encode("utf-8")) > 64_000:
-                result = Result(
-                    id=request.id, status="INVALID", candidates=[], reason="result too large"
+            fitted = fit_result_to_budget(result)
+            if len(fitted.candidates) < len(result.candidates):
+                dropped = len(result.candidates) - len(fitted.candidates)
+                fitted = fitted.model_copy(
+                    update={
+                        "reason": (
+                            f"transport limit: kept {len(fitted.candidates)}, "
+                            f"dropped {dropped} of {len(result.candidates)} candidates"
+                        )[:300]
+                    }
                 )
-                payload = result.model_dump_json()
-            publish(target, payload)
+            publish(target, fitted.model_dump_json(), limit=MAX_RESULT_BYTES)
         logger.info(
             "Codex %s finished: %s in %.2fs",
             "expanded" if request.expanded else "baseline",

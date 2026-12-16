@@ -7,11 +7,13 @@ from uuid import uuid4
 
 import pytest
 
-from gujigi.codex_worker import discover, stop_process
+from gujigi.codex_worker import Candidate, discover, stop_process
 from gujigi.worker_spool import (
+    MAX_RESULT_BYTES,
     Request,
     Result,
     clean_stale,
+    fit_result_to_budget,
     process_once,
     publish,
     spool_paths,
@@ -173,3 +175,71 @@ def test_stale_worker_cleanup_only_removes_protocol_files(tmp_path):
     assert not stale.exists()
     assert protected.exists()
     assert recent.exists()
+
+
+def test_fit_result_to_budget_preserves_candidates_within_the_raised_limit():
+    """A large valid batch that would have exceeded the old 64KB cap must survive intact
+    under the raised V2 transport limit (V1 defect 5.3)."""
+    candidates = [
+        Candidate(
+            company=f"Example Company {i}",
+            title="Backend Developer",
+            url=f"https://careers.example.com/jobs/{i}",
+            responsibilities="API 설계와 운영을 담당합니다. " * 20,
+        )
+        for i in range(120)
+    ]
+    result = Result(id=uuid4(), status="SUCCESS", candidates=candidates)
+    raw_size = len(result.model_dump_json().encode("utf-8"))
+    assert raw_size > 64_000  # would have been wholly discarded under the old cap
+    fitted = fit_result_to_budget(result)
+    assert len(fitted.candidates) == len(candidates)  # nothing lost under the new ceiling
+
+
+def test_fit_result_to_budget_trims_rather_than_discards_when_still_oversized():
+    candidates = [
+        Candidate(
+            company=f"Example Company {i}",
+            title="Backend Developer",
+            url=f"https://careers.example.com/jobs/{i}",
+            responsibilities="아주 긴 업무 설명입니다. " * 25,
+        )
+        for i in range(160)
+    ]
+    result = Result(id=uuid4(), status="SUCCESS", candidates=candidates)
+    fitted = fit_result_to_budget(result, limit=20_000)
+    assert 0 < len(fitted.candidates) < len(candidates)
+    assert len(fitted.model_dump_json().encode("utf-8")) <= 20_000
+
+
+@pytest.mark.asyncio
+async def test_process_once_preserves_large_valid_batch_instead_of_discarding_it(
+    monkeypatch, tmp_path
+):
+    auth = tmp_path / "dedicated-auth"
+    auth.mkdir()
+    (auth / "auth.json").write_text("{}", encoding="utf-8")
+    many_candidates = [
+        Candidate(
+            company=f"Example Company {i}",
+            title="Backend Developer",
+            url=f"https://careers.example.com/jobs/{i}",
+            responsibilities="API 설계와 운영을 담당합니다. " * 20,
+        )
+        for i in range(120)
+    ]
+
+    async def fake_discover(*_args, **_kwargs):
+        return "SUCCESS", many_candidates, 3
+
+    monkeypatch.setattr("gujigi.worker_spool.discover", fake_discover)
+    root = tmp_path / "spool"
+    requests, results = spool_paths(root)
+    request = Request(id=uuid4())
+    publish(requests / f"{request.id.hex}.json", request.model_dump_json())
+    assert await process_once(root, auth) == 1
+    result_path = results / f"{request.id.hex}.json"
+    assert result_path.stat().st_size <= MAX_RESULT_BYTES
+    result = Result.model_validate_json(result_path.read_text(encoding="utf-8"))
+    assert result.status == "SUCCESS"
+    assert len(result.candidates) == len(many_candidates)

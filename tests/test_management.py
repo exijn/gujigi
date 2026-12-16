@@ -89,7 +89,7 @@ async def test_manual_collection_records_interruption(tmp_path, monkeypatch):
     await store.initialize()
     bot = GujigiBot(store, {}, 42, 5)
 
-    async def cancelled(_source, *, trigger):
+    async def cancelled(_source, *, trigger, **_kwargs):
         raise asyncio.CancelledError
 
     monkeypatch.setattr(bot, "_collect_locked", cancelled)
@@ -170,7 +170,7 @@ async def test_manual_collection_result_is_an_ephemeral_embed(tmp_path, monkeypa
     async def acknowledge(*args, **kwargs):
         sent.append((args, kwargs))
 
-    async def collect(_source, *, manual):
+    async def collect(_source, *, manual, **_kwargs):
         assert manual
         return Summary(discovered=4, verified=4, eligible=1, notified=1)
 

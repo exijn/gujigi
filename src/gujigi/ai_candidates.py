@@ -227,18 +227,26 @@ class SearchEvidenceCollector:
         self.verified_collector = verified_collector
         self.store = store
         self.errors: list[str] = []
+        # A candidate must not be marked DELIVERED (or even STORED) merely because a Job
+        # object was constructed here -- collect_once marks STORED only after store.save()
+        # actually persists it, and delivery.py marks DELIVERED only after a real Discord
+        # send. Blocked candidates (e.g. Wanted) are reported as invalid, not silently lost.
+        self.invalid_rows: dict[str, dict[str, int]] = {}
 
     async def collect(self) -> list[Job]:
         self.errors = []
+        self.invalid_rows = {}
         jobs: list[Job] = []
         now = datetime.now(UTC)
         for url, (candidate, source) in self.verified_collector.unverified_candidates.items():
             job = search_evidence_job(url, candidate, now)
             if job is None:
+                reasons = self.invalid_rows.setdefault(source, {})
+                reasons["platform_policy_restricted"] = (
+                    reasons.get("platform_policy_restricted", 0) + 1
+                )
                 continue
             jobs.append(job)
-            if self.store is not None:
-                await self.store.set_candidate_status(url, "DELIVERED", "search evidence delivered")
         return jobs
 
 
@@ -301,12 +309,14 @@ class ReevaluationCollector:
         self.rows = rows  # (id, company, title, url, source_name, reason) from pending_candidates()
         self.store = store
         self.errors: list[str] = []
+        self.invalid_rows: dict[str, dict[str, int]] = {}
 
     async def collect(self) -> list[Job]:
         self.errors = []
+        self.invalid_rows = {}
         jobs: list[Job] = []
         now = datetime.now(UTC)
-        for _id, company, title, url, _source_name, _reason in self.rows:
+        for _id, company, title, url, source_name, _reason in self.rows:
             try:
                 candidate = Candidate(company=company, title=title, url=url)
             except ValueError:
@@ -314,10 +324,10 @@ class ReevaluationCollector:
                 continue
             job = search_evidence_job(url, candidate, now)
             if job is None:
+                reasons = self.invalid_rows.setdefault(source_name or "unknown", {})
+                reasons["platform_policy_restricted"] = (
+                    reasons.get("platform_policy_restricted", 0) + 1
+                )
                 continue
             jobs.append(job)
-            if self.store is not None:
-                await self.store.set_candidate_status(
-                    url, "DELIVERED", "reevaluated under new policy"
-                )
         return jobs

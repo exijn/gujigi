@@ -4,7 +4,14 @@ from datetime import date, timedelta
 import pytest
 
 from gujigi.company_origin import ORIGIN_EVIDENCE, employer_origin
-from gujigi.discovery_plan import DEFAULT_WEIGHTS, QUERIES, parse_weights, search_plan
+from gujigi.discovery_plan import (
+    DEFAULT_WEIGHTS,
+    QUERIES,
+    ROLE_GROUP_ORDER,
+    ROLE_QUERIES,
+    parse_weights,
+    search_plan,
+)
 from gujigi.geography import (
     is_domestic_location,
     metric_region,
@@ -80,8 +87,35 @@ def test_region_search_plan_rotates_within_existing_pass_budget():
     assert any("서울" in " ".join(plan) for plan in plans)
     assert search_plan(date(2026, 12, 7), expanded=True) != search_plan(date(2026, 12, 7))
     allocation = Counter(
-        next(region for region, queries in QUERIES.items() if query in queries)
+        next(region for region, phrases in QUERIES.items() if query.split(" / ")[0] in phrases)
         for offset in range(20)
         for query in search_plan(date(2026, 12, 8) + timedelta(days=offset))
     )
     assert tuple(allocation[region] for region in QUERIES) == (21, 18, 12, 6, 3)
+
+
+def test_research_mode_query_count_actually_changes_the_plan():
+    """The fix for V1 defect 5.1: ECONOMY/NORMAL/DEEP must produce a different number of
+    actual queries, not just different prompt wording around the same fixed 3 queries."""
+    day = date(2026, 12, 10)
+    economy = search_plan(day, query_count=2)
+    normal = search_plan(day, query_count=6)
+    deep = search_plan(day, query_count=12)
+    assert len(economy) == 2
+    assert len(normal) == 6
+    assert len(deep) == 12
+    # Broader modes must cover more distinct role groups, not just repeat the same ones.
+    normal_roles = {
+        role
+        for query in normal
+        for role in ROLE_GROUP_ORDER
+        if query.split(" / ")[1] in ROLE_QUERIES[role]
+    }
+    economy_roles = {
+        role
+        for query in economy
+        for role in ROLE_GROUP_ORDER
+        if query.split(" / ")[1] in ROLE_QUERIES[role]
+    }
+    assert len(normal_roles) >= len(economy_roles)
+    assert len(normal_roles) > 1

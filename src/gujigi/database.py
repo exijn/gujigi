@@ -400,6 +400,64 @@ class Store:
                 except Exception:
                     await db.rollback()
                     raise
+            applied = {
+                row[0] for row in await db.execute_fetchall("SELECT version FROM schema_migrations")
+            }
+            if 15 not in applied:
+                await db.execute("BEGIN IMMEDIATE")
+                try:
+                    # Separate from codex_discovery_runs (local_date,phase) so an explicit
+                    # manual research request never silently replays today's automatic
+                    # cache (V1 defect 5.2) -- each manual run gets its own run_id.
+                    await db.execute(
+                        "CREATE TABLE manual_research_runs("
+                        "run_id TEXT PRIMARY KEY, mode TEXT NOT NULL, status TEXT NOT NULL, "
+                        "candidates TEXT NOT NULL DEFAULT '[]', duration_seconds REAL NOT NULL DEFAULT 0, "
+                        "reason TEXT NOT NULL DEFAULT '', requested_by INTEGER, "
+                        "started_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, finished_at TEXT)"
+                    )
+                    await db.execute("INSERT INTO schema_migrations(version) VALUES(15)")
+                    await db.commit()
+                except Exception:
+                    await db.rollback()
+                    raise
+
+    async def start_manual_research_run(self, run_id: str, mode: str, requested_by: int | None):
+        async with self.connect() as db:
+            await db.execute(
+                "INSERT INTO manual_research_runs(run_id,mode,status,requested_by) "
+                "VALUES(?,?,'RUNNING',?)",
+                (run_id, mode, requested_by),
+            )
+            await db.commit()
+
+    async def finish_manual_research_run(
+        self, run_id: str, status: str, candidates: str, duration: float, reason: str
+    ):
+        async with self.connect() as db:
+            await db.execute(
+                "UPDATE manual_research_runs SET status=?,candidates=?,duration_seconds=?,"
+                "reason=?,finished_at=CURRENT_TIMESTAMP WHERE run_id=?",
+                (status, candidates, duration, reason[:300], run_id),
+            )
+            await db.commit()
+
+    async def manual_research_run(self, run_id: str):
+        async with self.connect() as db:
+            rows = await db.execute_fetchall(
+                "SELECT mode,status,candidates,duration_seconds,reason,started_at,finished_at "
+                "FROM manual_research_runs WHERE run_id=?",
+                (run_id,),
+            )
+            return rows[0] if rows else None
+
+    async def latest_manual_research_runs(self, limit: int = 5):
+        async with self.connect() as db:
+            return await db.execute_fetchall(
+                "SELECT run_id,mode,status,duration_seconds,reason,started_at FROM "
+                "manual_research_runs ORDER BY started_at DESC LIMIT ?",
+                (limit,),
+            )
 
     async def claim_codex_run(self, local_date: str, phase: str, trigger: str, deep: bool):
         if phase not in {"baseline", "expanded"}:
@@ -983,7 +1041,7 @@ class Store:
             return cursor.rowcount == 1
 
     async def set_candidate_status(self, url: str, status: str, reason: str = ""):
-        if status not in {"PENDING", "VERIFIED", "REJECTED", "DELIVERED"}:
+        if status not in {"PENDING", "VERIFIED", "STORED", "REJECTED", "DELIVERED"}:
             raise ValueError("invalid candidate status")
         async with self.connect() as db:
             await db.execute(
@@ -1003,10 +1061,53 @@ class Store:
             await db.commit()
 
     async def verify_queued_url(self, url: str):
+        """Mark a candidate VERIFIED only on actual authoritative evidence (an approved
+        original/platform board matched it) -- never for search-evidence-only candidates."""
         async with self.connect() as db:
             await db.execute(
                 "UPDATE candidate_queue SET status='VERIFIED',reason='original API match',"
                 "checked_at=CURRENT_TIMESTAMP WHERE url=? AND status='PENDING'",
+                (url,),
+            )
+            await db.commit()
+
+    async def mark_candidate_stored(self, url: str):
+        """A Job was actually persisted for this candidate. Not yet delivered to Discord."""
+        async with self.connect() as db:
+            await db.execute(
+                "UPDATE candidate_queue SET status='STORED',reason='job stored pending delivery',"
+                "checked_at=CURRENT_TIMESTAMP WHERE url=? AND status='PENDING'",
+                (url,),
+            )
+            await db.commit()
+
+    async def reconcile_candidate_delivery_status(self) -> int:
+        """Correct historical candidate_queue rows marked DELIVERED before any Discord send
+        was actually confirmed (a V1 defect). This only relabels a status column -- delivery
+        itself has always been gated by job_messages.state, never by this field -- so it
+        cannot requeue anything or create a duplicate notification."""
+        async with self.connect() as db:
+            rows = await db.execute_fetchall(
+                "SELECT cq.url FROM candidate_queue cq JOIN jobs j ON j.url=cq.url "
+                "WHERE cq.status='DELIVERED' AND NOT EXISTS "
+                "(SELECT 1 FROM job_messages m WHERE m.job_id=j.id AND m.state='SENT')"
+            )
+            for (url,) in rows:
+                await db.execute(
+                    "UPDATE candidate_queue SET status='STORED',"
+                    "reason='reconciled: not yet actually delivered',checked_at=CURRENT_TIMESTAMP "
+                    "WHERE url=?",
+                    (url,),
+                )
+            await db.commit()
+            return len(rows)
+
+    async def mark_candidate_delivered(self, url: str):
+        """The resulting job_message was actually sent to Discord -- not merely constructed."""
+        async with self.connect() as db:
+            await db.execute(
+                "UPDATE candidate_queue SET status='DELIVERED',reason='delivered to Discord',"
+                "checked_at=CURRENT_TIMESTAMP WHERE url=? AND status='STORED'",
                 (url,),
             )
             await db.commit()
