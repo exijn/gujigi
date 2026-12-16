@@ -235,5 +235,8 @@ async def collect_once(store: Store, collectors) -> Summary:
     summary.candidate_pending = await store.candidate_pending_count()
     summary.candidate_regions = await store.pending_candidate_regions()
     await store.record_source_statistics(summary.source_metrics)
+    await store.record_region_statistics(
+        summary.region_verified, summary.region_eligible, summary.region_search_evidence_only
+    )
     summary.duration_seconds = round(monotonic() - started, 2)
     return summary

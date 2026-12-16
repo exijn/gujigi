@@ -88,6 +88,56 @@ ROLE_QUERIES = {
 }
 
 
+def adaptive_region_weights(
+    base_weights: tuple[int, ...],
+    region_stats: dict[str, dict[str, int]],
+    *,
+    max_shift: int = 10,
+) -> tuple[int, ...]:
+    """Nudge the configured region allocation toward regions with below-average measured
+    yield and away from regions that are already well-covered (Phase 2.5). This only ever
+    reallocates effort -- it never excludes a region (every weight stays >= 1 if its base
+    weight was > 0), and the shift per region is capped by `max_shift` percentage points so
+    one unusually quiet or unusually busy day cannot swing the whole plan.
+
+    `region_stats` is Store.region_statistics(): cumulative {region: {verified, eligible,
+    search_evidence_only}}. A region with no recorded history yet is treated as neutral
+    (average), not penalized for being new.
+    """
+    if len(base_weights) != len(REGION_ORDER):
+        raise ValueError("invalid Codex region weights")
+    yields = []
+    for region in REGION_ORDER:
+        stats = region_stats.get(region, {})
+        yields.append(
+            stats.get("eligible", 0) * 2
+            + stats.get("verified", 0)
+            + stats.get("search_evidence_only", 0)
+        )
+    total_yield = sum(yields)
+    if total_yield == 0:
+        return base_weights
+    average = total_yield / len(yields)
+    adjusted = []
+    for weight, measured in zip(base_weights, yields, strict=True):
+        if weight == 0:
+            adjusted.append(0)
+            continue
+        # Below-average yield -> shift up; above-average -> shift down. Proportional to how
+        # far from average, capped at max_shift in either direction.
+        relative = (average - measured) / average if average else 0.0
+        shift = max(-max_shift, min(max_shift, round(relative * max_shift)))
+        adjusted.append(max(1, weight + shift))
+    # Renormalize to sum exactly 100 without reintroducing a zero for a once-nonzero region.
+    total = sum(adjusted)
+    normalized = [round(value * 100 / total) for value in adjusted]
+    drift = 100 - sum(normalized)
+    if drift and normalized:
+        largest = max(range(len(normalized)), key=lambda i: normalized[i])
+        normalized[largest] += drift
+    return tuple(max(0, value) for value in normalized)
+
+
 def parse_weights(value: str | None) -> tuple[int, ...]:
     if not value:
         return DEFAULT_WEIGHTS

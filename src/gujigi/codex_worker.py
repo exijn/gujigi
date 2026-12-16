@@ -127,10 +127,16 @@ async def discover(
     mode: str = "NORMAL",
     exclude_companies: list[str] | None = None,
     timeout: int | None = None,
+    region_weights: tuple[int, ...] | None = None,
 ):
     """Run one bounded Codex research pass. `mode` sets the advisory search/candidate
     budget (RESEARCH_MODES); the application still enforces a hard candidate-count and
     runtime ceiling regardless of what the model actually does inside that budget.
+
+    `region_weights`, if given, overrides the static CODEX_REGION_WEIGHTS env var for this
+    call only -- it lets the bot (which has DB access) pass in weights adapted from measured
+    yield (discovery_plan.adaptive_region_weights) without the worker ever touching the
+    database itself; the worker's DB/credential isolation is unchanged.
     """
     plan = RESEARCH_MODES.get(mode, RESEARCH_MODES["NORMAL"])
     timeout = min(timeout or plan["timeout"], HARD_TIMEOUT_CEILING)
@@ -148,7 +154,7 @@ async def discover(
         queries = search_plan(
             day,
             expanded=expanded,
-            weights=parse_weights(os.getenv("CODEX_REGION_WEIGHTS")),
+            weights=region_weights or parse_weights(os.getenv("CODEX_REGION_WEIGHTS")),
             query_count=plan["queries"],
         )
         prompt = (

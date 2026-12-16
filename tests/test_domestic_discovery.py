@@ -119,3 +119,23 @@ def test_research_mode_query_count_actually_changes_the_plan():
     }
     assert len(normal_roles) >= len(economy_roles)
     assert len(normal_roles) > 1
+
+
+def test_adaptive_region_weights_shifts_toward_underserved_regions():
+    """Phase 2.5: measured yield, not just the static config, should move search effort."""
+    from gujigi.discovery_plan import REGION_ORDER, adaptive_region_weights
+
+    stats = {
+        "SEOUL": {"verified": 125, "eligible": 20, "search_evidence_only": 5},
+        "GWANGJU_JEONNAM": {"verified": 0, "eligible": 0, "search_evidence_only": 0},
+    }
+    adjusted = adaptive_region_weights(DEFAULT_WEIGHTS, stats)
+    assert sum(adjusted) == 100
+    assert len(adjusted) == 5
+    by_region = dict(zip(REGION_ORDER, adjusted, strict=True))
+    assert by_region["SEOUL"] < DEFAULT_WEIGHTS[0]  # over-served region loses some share
+    assert by_region["GWANGJU_JEONNAM"] > DEFAULT_WEIGHTS[2]  # zero-yield region gains share
+    # No measured history at all -> stay exactly at the configured baseline.
+    assert adaptive_region_weights(DEFAULT_WEIGHTS, {}) == DEFAULT_WEIGHTS
+    # A region never searched (weight 0) must never be reintroduced by the adaptation.
+    assert adaptive_region_weights((0, 50, 25, 15, 10), stats)[0] == 0

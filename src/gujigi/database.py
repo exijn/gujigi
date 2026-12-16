@@ -421,6 +421,61 @@ class Store:
                 except Exception:
                     await db.rollback()
                     raise
+            applied = {
+                row[0] for row in await db.execute_fetchall("SELECT version FROM schema_migrations")
+            }
+            if 16 not in applied:
+                await db.execute("BEGIN IMMEDIATE")
+                try:
+                    # Cumulative per-region yield, used to adapt search weights to actual
+                    # measured results instead of a fixed allocation (Phase 2.5).
+                    await db.execute(
+                        "CREATE TABLE region_statistics("
+                        "region TEXT PRIMARY KEY, verified INTEGER NOT NULL DEFAULT 0, "
+                        "eligible INTEGER NOT NULL DEFAULT 0, "
+                        "search_evidence_only INTEGER NOT NULL DEFAULT 0)"
+                    )
+                    await db.execute("INSERT INTO schema_migrations(version) VALUES(16)")
+                    await db.commit()
+                except Exception:
+                    await db.rollback()
+                    raise
+
+    async def record_region_statistics(
+        self,
+        verified: dict[str, int],
+        eligible: dict[str, int],
+        search_evidence_only: dict[str, int],
+    ):
+        regions = set(verified) | set(eligible) | set(search_evidence_only)
+        if not regions:
+            return
+        async with self.connect() as db:
+            await db.execute("BEGIN IMMEDIATE")
+            for region in regions:
+                await db.execute(
+                    "INSERT INTO region_statistics(region,verified,eligible,search_evidence_only) "
+                    "VALUES(?,?,?,?) ON CONFLICT(region) DO UPDATE SET "
+                    "verified=verified+excluded.verified,eligible=eligible+excluded.eligible,"
+                    "search_evidence_only=search_evidence_only+excluded.search_evidence_only",
+                    (
+                        region,
+                        verified.get(region, 0),
+                        eligible.get(region, 0),
+                        search_evidence_only.get(region, 0),
+                    ),
+                )
+            await db.commit()
+
+    async def region_statistics(self) -> dict[str, dict[str, int]]:
+        async with self.connect() as db:
+            rows = await db.execute_fetchall(
+                "SELECT region,verified,eligible,search_evidence_only FROM region_statistics"
+            )
+            return {
+                region: {"verified": verified, "eligible": eligible, "search_evidence_only": seo}
+                for region, verified, eligible, seo in rows
+            }
 
     async def start_manual_research_run(self, run_id: str, mode: str, requested_by: int | None):
         async with self.connect() as db:

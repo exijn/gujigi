@@ -933,8 +933,12 @@ class GujigiBot(commands.Bot):
                 else:
                     try:
                         from .codex_worker import RESEARCH_MODES
+                        from .discovery_plan import DEFAULT_WEIGHTS, adaptive_region_weights
 
                         exclude_companies = await self.store.recent_candidate_companies(40)
+                        region_weights = adaptive_region_weights(
+                            DEFAULT_WEIGHTS, await self.store.region_statistics()
+                        )
                         result = await submit(
                             self.codex_spool,
                             expanded=expanded,
@@ -943,6 +947,7 @@ class GujigiBot(commands.Bot):
                             mode=mode,
                             exclude_companies=exclude_companies,
                             timeout=RESEARCH_MODES[mode]["timeout"] + 30,
+                            region_weights=region_weights,
                         )
                         status, candidates = result.status, result.candidates
                         reason = getattr(result, "reason", "")
@@ -1112,14 +1117,20 @@ class GujigiBot(commands.Bot):
             status, candidates, reason, search_events = readiness, [], readiness, 0
         else:
             try:
+                from .discovery_plan import DEFAULT_WEIGHTS, adaptive_region_weights
+
                 keywords = [word for _, word in await self.store.keywords()]
                 exclude_companies = await self.store.recent_candidate_companies(40)
+                region_weights = adaptive_region_weights(
+                    DEFAULT_WEIGHTS, await self.store.region_statistics()
+                )
                 result = await submit(
                     self.codex_spool,
                     mode=mode,
                     keywords=keywords,
                     exclude_companies=exclude_companies,
                     timeout=RESEARCH_MODES[mode]["timeout"] + 30,
+                    region_weights=region_weights,
                 )
                 status, candidates = result.status, result.candidates
                 reason = getattr(result, "reason", "")
