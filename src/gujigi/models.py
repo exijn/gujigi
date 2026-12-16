@@ -119,6 +119,8 @@ class Job(BaseModel):
     recommendation_grade: Grade | None = None
     mismatches: list[str] = Field(default_factory=list)
     unresolved: list[str] = Field(default_factory=list)
+    relevant_experience: list[str] = Field(default_factory=list)
+    matched_technologies: list[str] = Field(default_factory=list)
     application_status: ApplicationStatus = ApplicationStatus.NOT_APPLIED
     application_feedback: str | None = None
 

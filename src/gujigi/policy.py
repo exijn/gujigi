@@ -1,7 +1,7 @@
 import re
 
 from .models import Category, Grade, Job, MatchState, RecruitmentStatus
-from .profile import OWNER, core_technology_overlap
+from .profile import OWNER, core_technology_overlap, relevant_experience_for
 
 BACKEND = re.compile(
     r"backend|back-end|server (?:engineer|developer)|\ubc31\uc5d4\ub4dc|\uc11c\ubc84 \uac1c\ubc1c|(?:java|kotlin|spring) \uac1c\ubc1c",
@@ -345,7 +345,16 @@ def _employment_match(job: Job) -> tuple[MatchState, str | None]:
 
 
 class Assessment:
-    __slots__ = ("education", "employment_type", "experience", "grade", "mismatches", "unresolved")
+    __slots__ = (
+        "education",
+        "employment_type",
+        "experience",
+        "grade",
+        "matched_technologies",
+        "mismatches",
+        "relevant_experience",
+        "unresolved",
+    )
 
     def __init__(self):
         self.education = MatchState.UNKNOWN
@@ -353,6 +362,8 @@ class Assessment:
         self.employment_type = MatchState.UNKNOWN
         self.mismatches: list[str] = []
         self.unresolved: list[str] = []
+        self.relevant_experience: list[str] = []
+        self.matched_technologies: list[str] = []
         self.grade = Grade.C
 
 
@@ -378,15 +389,20 @@ def assess_qualification(job: Job) -> Assessment:
         assessment.unresolved.append("employment type is not confirmed")
     relevant_category = job.category in {Category.BACKEND, Category.JUNIOR, Category.DEVOPS}
     overlap = core_technology_overlap(job.technologies)
+    assessment.matched_technologies = overlap
+    assessment.relevant_experience = relevant_experience_for(
+        " ".join((job.responsibilities or "", *job.evidence))
+    )
     has_mismatch = bool(assessment.mismatches)
     has_unknown = bool(assessment.unresolved)
+    strong_signal = bool(overlap) or bool(assessment.relevant_experience)
     if has_mismatch:
         assessment.grade = (
             Grade.B if (relevant_category or job.category == Category.PM) else Grade.C
         )
-    elif relevant_category and overlap and not has_unknown:
+    elif relevant_category and strong_signal and not has_unknown:
         assessment.grade = Grade.S
-    elif relevant_category or job.category == Category.PM or overlap:
+    elif relevant_category or job.category == Category.PM or strong_signal:
         assessment.grade = Grade.A
     else:
         assessment.grade = Grade.C

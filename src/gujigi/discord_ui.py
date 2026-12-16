@@ -116,6 +116,13 @@ def posting_embed(job: Job, job_id: int) -> discord.Embed:
         extras.append(f"등록일: {korean_date(job.posted_date)}")
     if extras:
         embed.add_field(name="추가 정보", value=" · ".join(extras), inline=False)
+    if job.relevant_experience or job.matched_technologies:
+        reasons = []
+        if job.matched_technologies:
+            reasons.append(f"보유 기술: {', '.join(job.matched_technologies)}")
+        if job.relevant_experience:
+            reasons.append(f"관련 경험: {', '.join(job.relevant_experience)}")
+        embed.add_field(name="추천 이유", value=safe(" · ".join(reasons), 400), inline=False)
     if job.mismatches:
         embed.add_field(
             name="자격 불일치", value=safe(" / ".join(job.mismatches), 500), inline=False

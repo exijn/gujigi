@@ -1,5 +1,5 @@
 from gujigi.collectors import plain
-from gujigi.models import Category, Job, MatchState
+from gujigi.models import Category, Grade, Job, MatchState
 from gujigi.policy import (
     assess_qualification,
     business_type,
@@ -182,3 +182,42 @@ def test_technology_boundaries_and_evidence_based_business_type():
         classify("\uc8fc\ub2c8\uc5b4 \uc18c\ud504\ud2b8\uc6e8\uc5b4 \uac1c\ubc1c\uc790")
         == Category.JUNIOR
     )
+
+
+def test_technology_equivalents_are_recognized_without_claiming_identity():
+    """Spec 10.2: Spring~Spring Boot, Postgres~PostgreSQL, JPA~Hibernate are reasonable
+    equivalents -- the match keeps the job's own wording, not a silently substituted one."""
+    from gujigi.profile import core_technology_overlap
+
+    assert core_technology_overlap(["Postgres"]) == ["Postgres"]
+    assert core_technology_overlap(["Spring"]) == ["Spring"]
+    assert core_technology_overlap(["Hibernate"]) == ["Hibernate"]
+    assert core_technology_overlap(["Docker Compose"]) == ["Docker Compose"]
+    assert core_technology_overlap(["Ruby on Rails"]) == []  # no fabricated equivalence
+
+
+def test_relevant_experience_matches_real_project_keywords():
+    from gujigi.profile import relevant_experience_for
+
+    assert "Washer" in relevant_experience_for(
+        "담당 업무: production incident investigation and user support for a live service."
+    )
+    assert "GSMC" in relevant_experience_for("We use Redis heavily and GraphQL for the API.")
+    assert relevant_experience_for("Marketing copywriting for social media campaigns.") == []
+
+
+def test_grade_reaches_s_via_relevant_experience_without_exact_technology_overlap():
+    """Spec 10: V1 only graded on exact technology-name overlap -- V2 must also recognize
+    the owner's actual project experience, even when the posting's tech-stack list is empty."""
+    job = posting(
+        category=Category.BACKEND,
+        entry_level=True,
+        min_years=0,
+        education_text="학력무관",
+        responsibilities="Own production service operations and incident response for a new service.",
+        evidence=[],
+    )
+    assessment = assess_qualification(job)
+    assert assessment.relevant_experience  # GOMS/Washer keywords present
+    assert not assessment.unresolved
+    assert assessment.grade == Grade.S

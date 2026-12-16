@@ -200,6 +200,8 @@ async def collect_once(store: Store, collectors) -> Summary:
             job.recommendation_grade = assessment.grade
             job.mismatches = assessment.mismatches
             job.unresolved = assessment.unresolved
+            job.relevant_experience = assessment.relevant_experience
+            job.matched_technologies = assessment.matched_technologies
             summary.eligible += 1
             metrics["eligible"] = metrics.get("eligible", 0) + 1
             summary.region_eligible[region] = summary.region_eligible.get(region, 0) + 1
