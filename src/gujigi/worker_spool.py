@@ -21,6 +21,8 @@ class Request(BaseModel):
     expanded: bool = False
     deep: bool = False
     keywords: list[str] = Field(default_factory=list, max_length=30)
+    mode: str = Field(default="NORMAL", pattern=r"^(ECONOMY|NORMAL|DEEP)$")
+    exclude_companies: list[str] = Field(default_factory=list, max_length=40)
 
 
 class Result(BaseModel):
@@ -28,9 +30,10 @@ class Result(BaseModel):
     status: str = Field(
         pattern=r"^(SUCCESS|AUTH_REQUIRED|USAGE_LIMITED|WORKER_UNAVAILABLE|TIMEOUT|FAILED|INVALID)$"
     )
-    candidates: list[Candidate] = Field(max_length=30)
+    candidates: list[Candidate] = Field(max_length=160)
     duration_seconds: float = 0.0
     reason: str = ""
+    web_search_events: int = 0
 
 
 class WorkerHealth(BaseModel):
@@ -125,10 +128,19 @@ async def submit(
     expanded: bool = False,
     deep: bool = False,
     keywords: list[str] | None = None,
+    mode: str = "NORMAL",
+    exclude_companies: list[str] | None = None,
     timeout: float = 150,
 ) -> Result:
     requests, results = spool_paths(root)
-    request = Request(id=uuid4(), expanded=expanded, deep=deep, keywords=(keywords or [])[:30])
+    request = Request(
+        id=uuid4(),
+        expanded=expanded,
+        deep=deep,
+        keywords=(keywords or [])[:30],
+        mode=mode,
+        exclude_companies=(exclude_companies or [])[:40],
+    )
     request_path = requests / f"{request.id.hex}.json"
     result_path = results / f"{request.id.hex}.json"
     publish(request_path, request.model_dump_json())
@@ -168,20 +180,23 @@ async def process_once(root: Path, auth_directory: Path) -> int:
             continue
         try:
             started = time.monotonic()
-            status, candidates = await discover(
+            status, candidates, web_search_events = await discover(
                 auth_directory,
                 expanded=request.expanded,
                 deep=request.deep,
                 keywords=request.keywords,
+                mode=request.mode,
+                exclude_companies=request.exclude_companies,
             )
         except Exception:  # noqa: BLE001 - worker failure becomes a recorded result
-            status, candidates = "FAILED", []
+            status, candidates, web_search_events = "FAILED", [], 0
         result = Result(
             id=request.id,
             status=status,
             candidates=candidates,
             duration_seconds=round(time.monotonic() - started, 2),
             reason=status if status != "SUCCESS" else "",
+            web_search_events=web_search_events,
         )
         if path.exists():
             payload = result.model_dump_json()

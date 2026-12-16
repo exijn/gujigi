@@ -10,16 +10,21 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
-from .ai_candidates import VerifiedCandidateCollector, board_identity, candidate_url
+from .ai_candidates import (
+    SearchEvidenceCollector,
+    VerifiedCandidateCollector,
+    board_identity,
+    candidate_url,
+)
 from .channels import ChannelRef, resolve_channels
 from .collection import collect_once
 from .collectors import GreenhouseCollector, LeverCollector, WorkableCollector
 from .config import Settings, board_map
 from .database import POLICY_DOCS, Store, official_career_evidence_url
 from .delivery import deliver_pending
-from .discord_ui import notice_embed, posting_embed, posting_view, safe
-from .display import CATEGORY_LABELS, SOURCE_LABELS, STATE_LABELS
-from .models import Category
+from .discord_ui import APPLICATION_CYCLE, notice_embed, posting_embed, posting_view, safe
+from .display import APPLICATION_LABELS, CATEGORY_LABELS, SOURCE_LABELS, STATE_LABELS
+from .models import ApplicationStatus, Category
 from .schedule import KST as SCHEDULE_KST
 from .schedule import due_today, next_run
 from .summary import reconstruct_legacy_summary, summary_embed_from_payload, summary_payload
@@ -397,6 +402,7 @@ class GujigiBot(commands.Bot):
                         job_id,
                         await self.store.is_favorite(job_id),
                         self.favorite_callback(job_id),
+                        self.application_callback(job_id),
                     ),
                     message_id=int(message_id),
                 )
@@ -571,6 +577,7 @@ class GujigiBot(commands.Bot):
                         self.store,
                         {"FAVORITE": self.channels_by_name["\uc990\uaca8\ucc3e\uae30"]},
                         self.favorite_callback,
+                        self.application_callback,
                     )
                 await self.sync_favorite_views(job_id, job)
                 await interaction.followup.send(
@@ -583,6 +590,33 @@ class GujigiBot(commands.Bot):
                     ),
                     ephemeral=True,
                 )
+
+        return callback
+
+    def application_callback(self, job_id: int):
+        async def callback(interaction: discord.Interaction):
+            if not self.authorized(interaction):
+                await interaction.response.send_message(
+                    "\uad8c\ud55c\uc774 \uc5c6\uc2b5\ub2c8\ub2e4.", ephemeral=True
+                )
+                return
+            await interaction.response.defer(ephemeral=True)
+            job = await self.store.job(job_id)
+            if job is None:
+                await interaction.followup.send(
+                    "\uacf5\uace0\ub97c \ucc3e\uc744 \uc218 \uc5c6\uc2b5\ub2c8\ub2e4.",
+                    ephemeral=True,
+                )
+                return
+            next_status = APPLICATION_CYCLE.get(job.application_status, ApplicationStatus.APPLIED)
+            await self.store.set_application_status(job_id, next_status.value)
+            job.application_status = next_status
+            await self.sync_favorite_views(job_id, job)
+            await interaction.followup.send(
+                f"\uc9c0\uc6d0 \ud604\ud669\uc744 '{APPLICATION_LABELS.get(next_status, next_status.value)}'(\uc73c)\ub85c "
+                "\ud45c\uc2dc\ud588\uc2b5\ub2c8\ub2e4.",
+                ephemeral=True,
+            )
 
         return callback
 
@@ -605,7 +639,14 @@ class GujigiBot(commands.Bot):
                     embed.footer.text == f"Gujigi job:{job_id}" for embed in message.embeds
                 ):
                     await message.edit(
-                        view=posting_view(job, job_id, favorite, self.favorite_callback(job_id))
+                        embed=posting_embed(job, job_id),
+                        view=posting_view(
+                            job,
+                            job_id,
+                            favorite,
+                            self.favorite_callback(job_id),
+                            self.application_callback(job_id),
+                        ),
                     )
             except discord.NotFound:
                 continue
@@ -771,7 +812,7 @@ class GujigiBot(commands.Bot):
         destinations["FAVORITE"] = self.channels_by_name["\uc990\uaca8\ucc3e\uae30"]
         async with self.favorite_lock:
             summary.notified, _ = await deliver_pending(
-                self.store, destinations, self.favorite_callback
+                self.store, destinations, self.favorite_callback, self.application_callback
             )
         for job_id in summary.updated_ids:
             job = await self.store.job(job_id)
@@ -841,20 +882,35 @@ class GujigiBot(commands.Bot):
             ):
                 readiness = worker_health(self.codex_spool)
                 started = time_module.monotonic()
+                is_deep = not expanded and datetime.now(KST).weekday() == 6
+                mode = "DEEP" if is_deep else ("ECONOMY" if expanded else "NORMAL")
                 if readiness != "READY":
-                    status, candidates, reason = readiness, [], readiness
+                    status, candidates, reason, search_events = readiness, [], readiness, 0
                 else:
                     try:
+                        from .codex_worker import RESEARCH_MODES
+
+                        exclude_companies = await self.store.recent_candidate_companies(40)
                         result = await submit(
                             self.codex_spool,
                             expanded=expanded,
-                            deep=not expanded and datetime.now(KST).weekday() == 6,
+                            deep=is_deep,
                             keywords=keywords,
+                            mode=mode,
+                            exclude_companies=exclude_companies,
+                            timeout=RESEARCH_MODES[mode]["timeout"] + 30,
                         )
                         status, candidates = result.status, result.candidates
                         reason = getattr(result, "reason", "")
+                        search_events = getattr(result, "web_search_events", 0)
                     except (OSError, ValueError, TimeoutError) as exc:
-                        status, candidates, reason = "FAILED", [], type(exc).__name__
+                        status, candidates, reason, search_events = (
+                            "FAILED",
+                            [],
+                            type(exc).__name__,
+                            0,
+                        )
+                summary.ai_search_events += search_events
                 duration = round(time_module.monotonic() - started, 2)
                 payload = json.dumps([item.model_dump(mode="json") for item in candidates])
                 if len(payload.encode("utf-8")) > 64_000:
@@ -914,8 +970,10 @@ class GujigiBot(commands.Bot):
                     approved.append(LeverCollector({board_labels.get(name, token): token}))
                 elif active and name.startswith("workable:"):
                     approved.append(WorkableCollector({board_labels.get(name, token): token}))
+            evidence_collector = VerifiedCandidateCollector(candidates, approved, self.store)
             verified = await collect_once(
-                self.store, [VerifiedCandidateCollector(candidates, approved, self.store)]
+                self.store,
+                [evidence_collector, SearchEvidenceCollector(evidence_collector, self.store)],
             )
             summary.ai_verified_postings += verified.verified
             summary.ai_new_eligible += verified.created
@@ -938,6 +996,7 @@ class GujigiBot(commands.Bot):
                 "invalid",
                 "failures",
                 "closed",
+                "search_evidence_only",
             ):
                 setattr(summary, field, getattr(summary, field) + getattr(verified, field))
             summary.updated_ids.extend(verified.updated_ids)
@@ -947,6 +1006,8 @@ class GujigiBot(commands.Bot):
                 target = summary.source_metrics.setdefault(source_name, {})
                 for metric, count in counts.items():
                     target[metric] = target.get(metric, 0) + count
+            for grade, count in verified.grade_counts.items():
+                summary.grade_counts[grade] = summary.grade_counts.get(grade, 0) + count
             summary.collector_status[name] = verified.collector_status.get("codex", status)
             summary.pending = verified.pending
 
@@ -1000,6 +1061,7 @@ class GujigiBot(commands.Bot):
                         job_id,
                         await self.store.is_favorite(job_id),
                         self.favorite_callback(job_id),
+                        self.application_callback(job_id),
                     ),
                     allowed_mentions=discord.AllowedMentions.none(),
                 )
@@ -1034,6 +1096,7 @@ class GujigiBot(commands.Bot):
                             job_id,
                             await self.store.is_favorite(job_id),
                             self.favorite_callback(job_id),
+                            self.application_callback(job_id),
                         ),
                     )
             except discord.NotFound:

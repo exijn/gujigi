@@ -10,8 +10,14 @@ from urllib.parse import urlsplit
 import aiosqlite
 
 from .geography import REGIONS
-from .models import Job
+from .models import EvidenceState, Job
 from .schedule import KST
+
+STORABLE_EVIDENCE_STATES = {
+    EvidenceState.VERIFIED_ORIGINAL.value,
+    EvidenceState.VERIFIED_PLATFORM.value,
+    EvidenceState.SEARCH_EVIDENCE_ONLY.value,
+}
 
 POLICY_DOCS = {
     "greenhouse": "https://docs.greenhouse.io/job-board",
@@ -178,8 +184,10 @@ class Store:
             await db.execute("PRAGMA journal_mode=WAL")
             await db.executescript(SCHEMA)
             await db.commit()
-            versions = await db.execute_fetchall("SELECT MAX(version) FROM schema_migrations")
-            if versions[0][0] < 2:
+            applied = {
+                row[0] for row in await db.execute_fetchall("SELECT version FROM schema_migrations")
+            }
+            if 2 not in applied:
                 await db.execute("BEGIN IMMEDIATE")
                 try:
                     await db.execute("ALTER TABLE sources ADD COLUMN verified_at TEXT")
@@ -190,8 +198,10 @@ class Store:
                 except Exception:
                     await db.rollback()
                     raise
-            versions = await db.execute_fetchall("SELECT MAX(version) FROM schema_migrations")
-            if versions[0][0] < 3:
+            applied = {
+                row[0] for row in await db.execute_fetchall("SELECT version FROM schema_migrations")
+            }
+            if 3 not in applied:
                 await db.execute("BEGIN IMMEDIATE")
                 try:
                     await db.execute(
@@ -206,8 +216,10 @@ class Store:
                 except Exception:
                     await db.rollback()
                     raise
-            versions = await db.execute_fetchall("SELECT MAX(version) FROM schema_migrations")
-            if versions[0][0] < 4:
+            applied = {
+                row[0] for row in await db.execute_fetchall("SELECT version FROM schema_migrations")
+            }
+            if 4 not in applied:
                 await db.execute("BEGIN IMMEDIATE")
                 try:
                     await db.execute("ALTER TABLE jobs ADD COLUMN attempted_at TEXT")
@@ -217,8 +229,10 @@ class Store:
                 except Exception:
                     await db.rollback()
                     raise
-            versions = await db.execute_fetchall("SELECT MAX(version) FROM schema_migrations")
-            if versions[0][0] < 5:
+            applied = {
+                row[0] for row in await db.execute_fetchall("SELECT version FROM schema_migrations")
+            }
+            if 5 not in applied:
                 await db.execute("BEGIN IMMEDIATE")
                 try:
                     await db.execute(
@@ -229,8 +243,10 @@ class Store:
                 except Exception:
                     await db.rollback()
                     raise
-            versions = await db.execute_fetchall("SELECT MAX(version) FROM schema_migrations")
-            if versions[0][0] < 6:
+            applied = {
+                row[0] for row in await db.execute_fetchall("SELECT version FROM schema_migrations")
+            }
+            if 6 not in applied:
                 await db.execute("BEGIN IMMEDIATE")
                 try:
                     await db.execute("ALTER TABLE sources ADD COLUMN board_token TEXT")
@@ -254,8 +270,10 @@ class Store:
                 except Exception:
                     await db.rollback()
                     raise
-            versions = await db.execute_fetchall("SELECT MAX(version) FROM schema_migrations")
-            if versions[0][0] < 7:
+            applied = {
+                row[0] for row in await db.execute_fetchall("SELECT version FROM schema_migrations")
+            }
+            if 7 not in applied:
                 await db.execute("BEGIN IMMEDIATE")
                 try:
                     await db.execute(
@@ -269,8 +287,10 @@ class Store:
                 except Exception:
                     await db.rollback()
                     raise
-            versions = await db.execute_fetchall("SELECT MAX(version) FROM schema_migrations")
-            if versions[0][0] < 8:
+            applied = {
+                row[0] for row in await db.execute_fetchall("SELECT version FROM schema_migrations")
+            }
+            if 8 not in applied:
                 await db.execute("BEGIN IMMEDIATE")
                 try:
                     await db.execute(
@@ -282,8 +302,10 @@ class Store:
                 except Exception:
                     await db.rollback()
                     raise
-            versions = await db.execute_fetchall("SELECT MAX(version) FROM schema_migrations")
-            if versions[0][0] < 9:
+            applied = {
+                row[0] for row in await db.execute_fetchall("SELECT version FROM schema_migrations")
+            }
+            if 9 not in applied:
                 await db.execute("BEGIN IMMEDIATE")
                 try:
                     await db.execute("ALTER TABLE sources ADD COLUMN display_name TEXT")
@@ -292,8 +314,10 @@ class Store:
                 except Exception:
                     await db.rollback()
                     raise
-            versions = await db.execute_fetchall("SELECT MAX(version) FROM schema_migrations")
-            if versions[0][0] < 10:
+            applied = {
+                row[0] for row in await db.execute_fetchall("SELECT version FROM schema_migrations")
+            }
+            if 10 not in applied:
                 await db.execute("BEGIN IMMEDIATE")
                 try:
                     await db.execute(
@@ -309,8 +333,10 @@ class Store:
                 except Exception:
                     await db.rollback()
                     raise
-            versions = await db.execute_fetchall("SELECT MAX(version) FROM schema_migrations")
-            if versions[0][0] < 11:
+            applied = {
+                row[0] for row in await db.execute_fetchall("SELECT version FROM schema_migrations")
+            }
+            if 11 not in applied:
                 await db.execute("BEGIN IMMEDIATE")
                 try:
                     await db.execute(
@@ -322,8 +348,10 @@ class Store:
                 except Exception:
                     await db.rollback()
                     raise
-            versions = await db.execute_fetchall("SELECT MAX(version) FROM schema_migrations")
-            if versions[0][0] < 12:
+            applied = {
+                row[0] for row in await db.execute_fetchall("SELECT version FROM schema_migrations")
+            }
+            if 12 not in applied:
                 await db.execute("BEGIN IMMEDIATE")
                 try:
                     await self._normalize_candidate_queue(db)
@@ -332,12 +360,42 @@ class Store:
                 except Exception:
                     await db.rollback()
                     raise
-            versions = await db.execute_fetchall("SELECT MAX(version) FROM schema_migrations")
-            if versions[0][0] < 13:
+            applied = {
+                row[0] for row in await db.execute_fetchall("SELECT version FROM schema_migrations")
+            }
+            if 13 not in applied:
                 await db.execute("BEGIN IMMEDIATE")
                 try:
                     await self._normalize_candidate_queue(db)
                     await db.execute("INSERT INTO schema_migrations(version) VALUES(13)")
+                    await db.commit()
+                except Exception:
+                    await db.rollback()
+                    raise
+            applied = {
+                row[0] for row in await db.execute_fetchall("SELECT version FROM schema_migrations")
+            }
+            if 14 not in applied:
+                await db.execute("BEGIN IMMEDIATE")
+                try:
+                    # Every pre-existing job was saved under the old original_verified gate,
+                    # so it is correctly VERIFIED_ORIGINAL; new rows set this explicitly on save().
+                    await db.execute(
+                        "ALTER TABLE jobs ADD COLUMN evidence_state TEXT NOT NULL "
+                        "DEFAULT 'VERIFIED_ORIGINAL'"
+                    )
+                    await db.execute(
+                        "ALTER TABLE jobs ADD COLUMN application_status TEXT NOT NULL "
+                        "DEFAULT 'NOT_APPLIED'"
+                    )
+                    await db.execute(
+                        "CREATE TABLE applications("
+                        "job_id INTEGER PRIMARY KEY REFERENCES jobs(id), "
+                        "status TEXT NOT NULL DEFAULT 'NOT_APPLIED', "
+                        "feedback_reason TEXT, "
+                        "updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)"
+                    )
+                    await db.execute("INSERT INTO schema_migrations(version) VALUES(14)")
                     await db.commit()
                 except Exception:
                     await db.rollback()
@@ -399,8 +457,11 @@ class Store:
             await db.commit()
 
     async def save(self, job: Job) -> tuple[int, bool]:
-        if not job.original_verified or job.verified_at is None:
-            raise ValueError("unverified posting")
+        evidence_state = (job.evidence_state.value if job.evidence_state else None) or (
+            "VERIFIED_ORIGINAL" if job.original_verified else "UNVERIFIED"
+        )
+        if evidence_state not in STORABLE_EVIDENCE_STATES or job.verified_at is None:
+            raise ValueError("insufficient evidence to store posting")
         async with self.connect() as db:
             await db.execute("BEGIN IMMEDIATE")
             try:
@@ -421,8 +482,10 @@ class Store:
                 created = not current
                 if created:
                     cursor = await db.execute(
-                        "INSERT INTO jobs(identity_key,url,data,status,verified_at,attempted_at) "
-                        "VALUES(?,?,?,?,?,?)",
+                        "INSERT INTO jobs"
+                        "(identity_key,url,data,status,verified_at,attempted_at,"
+                        "evidence_state,application_status) "
+                        "VALUES(?,?,?,?,?,?,?,?)",
                         (
                             job.identity_key,
                             str(job.url),
@@ -430,20 +493,23 @@ class Store:
                             job.status.value,
                             job.verified_at.isoformat(),
                             job.verified_at.isoformat(),
+                            evidence_state,
+                            job.application_status.value,
                         ),
                     )
                     job_id = cursor.lastrowid
                 else:
                     job_id = current[0][0]
                     await db.execute(
-                        "UPDATE jobs SET url=?,data=?,status=?,verified_at=?,attempted_at=? "
-                        "WHERE id=?",
+                        "UPDATE jobs SET url=?,data=?,status=?,verified_at=?,attempted_at=?,"
+                        "evidence_state=? WHERE id=?",
                         (
                             str(job.url),
                             job.model_dump_json(),
                             job.status.value,
                             job.verified_at.isoformat(),
                             job.verified_at.isoformat(),
+                            evidence_state,
                             job_id,
                         ),
                     )
@@ -698,8 +764,15 @@ class Store:
 
     async def job(self, job_id: int) -> Job | None:
         async with self.connect() as db:
-            rows = await db.execute_fetchall("SELECT data FROM jobs WHERE id=?", (job_id,))
-            return Job.model_validate_json(rows[0][0]) if rows else None
+            rows = await db.execute_fetchall(
+                "SELECT data,application_status FROM jobs WHERE id=?", (job_id,)
+            )
+            if not rows:
+                return None
+            data, application_status = rows[0]
+            job = Job.model_validate_json(data)
+            job.application_status = application_status
+            return job
 
     async def favorite(self, job_id: int, enabled: bool):
         async with self.connect() as db:
@@ -743,6 +816,38 @@ class Store:
         async with self.connect() as db:
             rows = await db.execute_fetchall("SELECT 1 FROM favorites WHERE job_id=?", (job_id,))
             return bool(rows)
+
+    async def application_status(self, job_id: int) -> str:
+        async with self.connect() as db:
+            rows = await db.execute_fetchall(
+                "SELECT status FROM applications WHERE job_id=?", (job_id,)
+            )
+            return rows[0][0] if rows else "NOT_APPLIED"
+
+    async def set_application_status(
+        self, job_id: int, status: str, feedback_reason: str | None = None
+    ):
+        valid = {
+            "NOT_APPLIED",
+            "INTERESTED",
+            "APPLIED",
+            "INTERVIEW",
+            "REJECTED",
+            "OFFER",
+            "NOT_INTERESTED",
+        }
+        if status not in valid:
+            raise ValueError("invalid application status")
+        async with self.connect() as db:
+            await db.execute(
+                "INSERT INTO applications(job_id,status,feedback_reason,updated_at) "
+                "VALUES(?,?,?,CURRENT_TIMESTAMP) ON CONFLICT(job_id) DO UPDATE SET "
+                "status=excluded.status,feedback_reason=excluded.feedback_reason,"
+                "updated_at=excluded.updated_at",
+                (job_id, status, (feedback_reason or "")[:300] or None),
+            )
+            await db.execute("UPDATE jobs SET application_status=? WHERE id=?", (status, job_id))
+            await db.commit()
 
     async def setting(self, key: str, default: str) -> str:
         async with self.connect() as db:
@@ -826,6 +931,15 @@ class Store:
             await db.commit()
             return rows[0][0]
 
+    async def recent_candidate_companies(self, limit: int = 40) -> list[str]:
+        """Recent distinct companies already searched, for adaptive query exclusion."""
+        async with self.connect() as db:
+            rows = await db.execute_fetchall(
+                "SELECT DISTINCT company FROM candidate_queue ORDER BY discovered_at DESC LIMIT ?",
+                (limit,),
+            )
+            return [row[0] for row in rows]
+
     async def pending_candidate_regions(self) -> dict[str, int]:
         async with self.connect() as db:
             rows = await db.execute_fetchall(
@@ -869,7 +983,7 @@ class Store:
             return cursor.rowcount == 1
 
     async def set_candidate_status(self, url: str, status: str, reason: str = ""):
-        if status not in {"PENDING", "VERIFIED", "REJECTED"}:
+        if status not in {"PENDING", "VERIFIED", "REJECTED", "DELIVERED"}:
             raise ValueError("invalid candidate status")
         async with self.connect() as db:
             await db.execute(
@@ -1168,6 +1282,21 @@ class Store:
                 (job_id, deadline, days_before),
             )
             await db.commit()
+
+    async def evidence_state_counts(self) -> dict[str, int]:
+        async with self.connect() as db:
+            rows = await db.execute_fetchall(
+                "SELECT evidence_state,COUNT(*) FROM jobs GROUP BY evidence_state"
+            )
+            return dict(rows)
+
+    async def applied_job_ids(self) -> set[int]:
+        async with self.connect() as db:
+            rows = await db.execute_fetchall(
+                "SELECT job_id FROM applications WHERE status IN "
+                "('APPLIED','INTERVIEW','OFFER','NOT_INTERESTED')"
+            )
+            return {row[0] for row in rows}
 
     async def backup(self, target):
         destination = Path(target)

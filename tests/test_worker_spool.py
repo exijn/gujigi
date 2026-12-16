@@ -91,16 +91,17 @@ async def test_codex_structured_result_and_secret_isolation(monkeypatch, tmp_pat
         return SimpleNamespace(stdout=stream, wait=wait, returncode=0)
 
     monkeypatch.setattr("gujigi.codex_worker.asyncio.create_subprocess_exec", start)
-    status, candidates = await discover(auth)
+    status, candidates, web_search_events = await discover(auth)
     assert status == "SUCCESS"
     assert len(candidates) == 1
+    assert web_search_events >= 0
     assert captured["env"]["CODEX_HOME"] == str(auth.resolve())
     assert "DISCORD_BOT_TOKEN" not in captured["env"]
     assert "OPENAI_API_KEY" not in captured["env"]
     assert "--search" in captured["args"]
     assert "read-only" in captured["args"]
     assert "Java/Kotlin/Spring" in captured["args"][-1]
-    assert "웹 검색 최대 3회" in captured["args"][-1]
+    assert "웹 검색 약 30회" in captured["args"][-1]
 
 
 @pytest.mark.asyncio
@@ -126,9 +127,10 @@ async def test_codex_timeout_terminates_subprocess(monkeypatch, tmp_path):
         return Process()
 
     monkeypatch.setattr("gujigi.codex_worker.asyncio.create_subprocess_exec", start)
-    status, candidates = await discover(auth, timeout=0.01)
+    status, candidates, web_search_events = await discover(auth, timeout=0.01)
     assert status == "TIMEOUT"
     assert candidates == []
+    assert web_search_events == 0
     assert stopped.is_set()
 
 

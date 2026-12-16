@@ -6,7 +6,7 @@ import pytest
 from gujigi.bot import GujigiBot
 from gujigi.database import Store
 from gujigi.delivery import deliver_pending
-from gujigi.models import Category, Job
+from gujigi.models import Category, EvidenceState, Job, RecruitmentStatus
 
 
 class Channel:
@@ -100,8 +100,31 @@ async def test_unapproved_source_never_reaches_discord(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_pending_posting_with_newly_recognized_mandatory_degree_is_not_sent(tmp_path):
-    store = Store(tmp_path / "ineligible-pending.db")
+async def test_search_evidence_only_posting_reaches_discord_without_registered_source(tmp_path):
+    """The discovery-to-delivery fix: an unregistered search-evidence source still delivers,
+    unlike a fully-verified posting from the same kind of unapproved source."""
+    store = Store(tmp_path / "search-evidence-delivery.db")
+    await store.initialize()
+    job = Job(
+        company="Pilsang",
+        title="Backend Developer",
+        url="https://careers.pilsang.example/jobs/1",
+        source="codex-search:corporate:careers.pilsang.example",
+        category=Category.BACKEND,
+        evidence_state=EvidenceState.SEARCH_EVIDENCE_ONLY,
+        original_verified=False,
+        verified_at=datetime.now(UTC),
+    )
+    await store.save(job)
+    channel = Channel()
+    assert await deliver_pending(store, {"BACKEND": channel}) == (1, 0)
+    assert len(channel.messages) == 1
+
+
+@pytest.mark.asyncio
+async def test_pending_posting_with_mandatory_degree_is_still_sent_with_mismatch(tmp_path):
+    """A degree/experience mismatch is a graded label, not a delivery-blocking exclusion."""
+    store = Store(tmp_path / "mismatch-pending.db")
     await store.initialize()
     job = Job(
         company="LVIS",
@@ -112,6 +135,30 @@ async def test_pending_posting_with_newly_recognized_mandatory_degree_is_not_sen
         education_text="degree in Computer Science",
         employment_type="Full-time",
         evidence=["Requirements Basic Qualifications Bachelor's degree in Computer Science."],
+        original_verified=True,
+        verified_at=datetime.now(UTC),
+    )
+    job_id, _ = await store.save(job)
+    channel = Channel()
+    assert await deliver_pending(store, {"BACKEND": channel}, allow_fixture=True) == (1, 0)
+    assert len(channel.messages) == 1
+    assert await store.job(job_id) == job
+
+
+@pytest.mark.asyncio
+async def test_pending_posting_that_became_senior_only_is_not_sent(tmp_path):
+    """True exclusions (policy.disqualified) still suppress a stale pending message."""
+    store = Store(tmp_path / "disqualified-pending.db")
+    await store.initialize()
+    job = Job(
+        company="Example",
+        title="Senior Backend Engineer",
+        url="https://example.com/jobs/senior-pending",
+        source="fixture",
+        category=Category.BACKEND,
+        employment_type="Full-time",
+        entry_level=None,
+        status=RecruitmentStatus.OPEN,
         original_verified=True,
         verified_at=datetime.now(UTC),
     )

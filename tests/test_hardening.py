@@ -16,8 +16,16 @@ from gujigi.collectors import (
 from gujigi.database import Store
 from gujigi.delivery import deliver_pending
 from gujigi.discord_ui import posting_embed
-from gujigi.models import Category, Job
-from gujigi.policy import classify, eligible, is_it_role, mandatory_degree, minimum_experience
+from gujigi.models import Category, Job, MatchState
+from gujigi.policy import (
+    assess_qualification,
+    classify,
+    disqualified,
+    eligible,
+    is_it_role,
+    mandatory_degree,
+    minimum_experience,
+)
 
 
 def test_greenhouse_rejects_cross_board_and_userinfo():
@@ -106,7 +114,8 @@ def test_greenhouse_long_notice_does_not_hide_mandatory_degree():
     }
     job = normalize_greenhouse("Example", "example", row)
     assert "Qualifications" in job.evidence[-1]
-    assert eligible(job)[0] is False
+    assert not disqualified(job)[0]
+    assert assess_qualification(job).education == MatchState.MISMATCH
     assert job.responsibilities_are_role_specific is False
 
 
@@ -205,7 +214,8 @@ def test_greenhouse_employment_metadata_values(metadata_value, expected):
     job = normalize_greenhouse("Example", "example", row)
     assert job.employment_type == expected
     if metadata_value == "Internship":
-        assert eligible(job) == (False, "internship without conversion")
+        assert not disqualified(job)[0]
+        assert assess_qualification(job).employment_type == MatchState.NOT_APPLICABLE
 
 
 @pytest.mark.asyncio
@@ -380,7 +390,8 @@ async def test_lever_required_list_excludes_mandatory_engineering_degree():
     ).collect()
     assert len(jobs) == 1
     assert jobs[0].education_text == "Engineering degree"
-    assert eligible(jobs[0]) == (False, "mandatory degree")
+    assert not disqualified(jobs[0])[0]
+    assert assess_qualification(jobs[0]).education == MatchState.MISMATCH
 
 
 @pytest.mark.asyncio
@@ -413,7 +424,8 @@ async def test_lever_korean_required_major_is_not_lost_in_role_section():
         {"Example": "example"}, transport=httpx.MockTransport(respond)
     ).collect()
     assert len(jobs) == 1
-    assert eligible(jobs[0]) == (False, "mandatory degree")
+    assert not disqualified(jobs[0])[0]
+    assert assess_qualification(jobs[0]).education == MatchState.MISMATCH
 
 
 @pytest.mark.asyncio
@@ -559,6 +571,9 @@ async def test_lever_korean_required_career_and_conversion_intern(tmp_path):
     store = Store(tmp_path / "korean-lever.db")
     await store.initialize()
     summary = await collect_once(store, [collector])
-    assert summary.rejection_reasons["minimum career exceeds two years"] == 1
-    assert summary.rejection_reasons["entry level excluded"] == 1
-    assert summary.eligible == 1
+    # Experience/entry-level mismatches are now graded, not rejected: all three are admitted.
+    assert "minimum career exceeds two years" not in summary.rejection_reasons
+    assert "entry level excluded" not in summary.rejection_reasons
+    assert summary.eligible == 3
+    assert summary.rejected == 0
+    assert sum(summary.grade_counts.values()) == 3

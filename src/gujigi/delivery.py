@@ -1,18 +1,33 @@
 import discord
 
 from .discord_ui import posting_embed, posting_view
-from .policy import eligible
+from .models import EvidenceState
+from .policy import disqualified
 
 
-async def deliver_pending(store, channels, callback_factory=None, *, allow_fixture=False):
+async def deliver_pending(
+    store,
+    channels,
+    callback_factory=None,
+    application_callback_factory=None,
+    *,
+    allow_fixture=False,
+):
     await store.recover_sending()
     sent = 0
     uncertain = 0
     for job_id, destination, state, job in await store.pending_messages():
-        if state == "PENDING" and not eligible(job)[0]:
+        if state == "PENDING" and disqualified(job)[0]:
             await store.clear_message(job_id, destination)
             continue
-        if not allow_fixture and not await store.source_deliverable(job.source):
+        # SEARCH_EVIDENCE_ONLY is intentionally deliverable without a registered automated
+        # source (it carries its own explicit unverified-evidence label); only fully-verified
+        # postings still require a deliverable, approved original/platform source.
+        if (
+            not allow_fixture
+            and job.evidence_state != EvidenceState.SEARCH_EVIDENCE_ONLY
+            and not await store.source_deliverable(job.source)
+        ):
             continue
         if destination not in channels:
             continue
@@ -45,6 +60,7 @@ async def deliver_pending(store, channels, callback_factory=None, *, allow_fixtu
                     job_id,
                     await store.is_favorite(job_id),
                     callback_factory(job_id) if callback_factory else None,
+                    application_callback_factory(job_id) if application_callback_factory else None,
                 ),
                 allowed_mentions=discord.AllowedMentions.none(),
             )

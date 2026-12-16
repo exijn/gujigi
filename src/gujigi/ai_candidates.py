@@ -2,10 +2,44 @@
 
 import ipaddress
 import re
+from datetime import UTC, datetime
 from urllib.parse import parse_qs, urlsplit, urlunsplit
 
 from .codex_worker import Candidate
-from .models import Job
+from .models import EvidenceState, FieldStatus, Job
+
+# Recognized Korean/platform hosts for a human-readable source label only. Listing a host
+# here is NOT an automated-collection authorization -- see docs/sources.md for that.
+PLATFORM_LABELS = {
+    "www.saramin.co.kr": "saramin",
+    "m.saramin.co.kr": "saramin",
+    "www.jobkorea.co.kr": "jobkorea",
+    "m.jobkorea.co.kr": "jobkorea",
+    "www.jobplanet.co.kr": "jobplanet",
+    "www.jumpit.co.kr": "jumpit",
+    "jumpit.saramin.co.kr": "jumpit",
+    "www.rallit.com": "rallit",
+    "rallit.com": "rallit",
+    "zighang.com": "zighang",
+    "www.zighang.com": "zighang",
+    "www.rocketpunch.com": "rocketpunch",
+    "www.jobplanet.co": "jobplanet",
+    "linkareer.com": "linkareer",
+    "www.linkareer.com": "linkareer",
+    "work24.go.kr": "work24",
+    "www.work24.go.kr": "work24",
+    "programmers.co.kr": "programmers",
+    "career.programmers.co.kr": "programmers",
+}
+# Documented explicit prohibition on automated reuse of Wanted listings (see .work-state
+# research history); discovered Wanted leads are queued but never promoted to a delivered
+# SEARCH_EVIDENCE_ONLY job.
+BLOCKED_PLATFORM_HOSTS = {"www.wanted.co.kr", "wanted.co.kr"}
+
+
+def platform_label(url: str) -> str:
+    host = (urlsplit(url).hostname or "").casefold()
+    return PLATFORM_LABELS.get(host, f"corporate:{host}" if host else "unknown")
 
 
 def canonical_url(value: str) -> str:
@@ -107,12 +141,17 @@ class VerifiedCandidateCollector:
         self.errors: list[str] = []
         self.partial_jobs: list[Job] = []
         self.pending_discoveries: dict[str, int] = {}
+        # Leftover candidates not matched to an approved ATS board, keyed by canonical URL
+        # and source label; consumed by SearchEvidenceCollector to avoid losing them.
+        self.unverified_candidates: dict[str, tuple[Candidate, str]] = {}
 
     async def collect(self) -> list[Job]:
         self.errors = []
         self.pending_discoveries = {}
+        self.unverified_candidates = {}
         requested = set()
         candidate_sources = {}
+        candidate_by_url = {}
         for candidate in self.candidates:
             try:
                 url = candidate_url(str(candidate.url))
@@ -121,6 +160,7 @@ class VerifiedCandidateCollector:
                     f"{board[0]}:{board[1]}" if board else f"candidate:{urlsplit(url).hostname}"
                 )
                 candidate_sources[url] = source
+                candidate_by_url[url] = candidate
                 if self.store is not None:
                     status = await self.store.queue_candidate(
                         url, candidate.company, candidate.title, source
@@ -155,6 +195,7 @@ class VerifiedCandidateCollector:
         for url in requested - found:
             source = candidate_sources[url]
             self.pending_discoveries[source] = self.pending_discoveries.get(source, 0) + 1
+            self.unverified_candidates[url] = (candidate_by_url[url], source)
             if self.store is not None:
                 reason = (
                     "source policy unconfirmed"
@@ -167,3 +208,77 @@ class VerifiedCandidateCollector:
                 "candidate not found on approved original board" for _ in requested - found
             )
         return verified
+
+
+class SearchEvidenceCollector:
+    """Surface Codex leads that never matched an approved board instead of losing them.
+
+    Fixes the main discovery-to-delivery bottleneck: previously every AI-discovered
+    candidate without an approved-board match stayed PENDING in candidate_queue forever.
+    This turns the leftovers from a VerifiedCandidateCollector run into Job records with
+    evidence_state=SEARCH_EVIDENCE_ONLY -- clearly labelled as an unverified research lead,
+    never promoted to VERIFIED_ORIGINAL. Qualification mismatches are graded, not silently
+    dropped (see policy.assess_qualification).
+    """
+
+    name = "codex_search_evidence"
+
+    def __init__(self, verified_collector: VerifiedCandidateCollector, store=None):
+        self.verified_collector = verified_collector
+        self.store = store
+        self.errors: list[str] = []
+
+    async def collect(self) -> list[Job]:
+        self.errors = []
+        jobs: list[Job] = []
+        now = datetime.now(UTC)
+        for url, (candidate, source) in self.verified_collector.unverified_candidates.items():
+            host = (urlsplit(url).hostname or "").casefold()
+            if host in BLOCKED_PLATFORM_HOSTS:
+                continue
+            label = platform_label(url)
+            evidence = [
+                f"Codex 웹 검색 결과이며 원문 미검증 (SEARCH_EVIDENCE_ONLY). 플랫폼: {label}."
+            ]
+            if candidate.responsibilities:
+                evidence.append(candidate.responsibilities[:600])
+            try:
+                job = Job(
+                    company=candidate.company,
+                    title=candidate.title,
+                    url=url,
+                    source=f"codex-search:{label}",
+                    status="UNKNOWN",
+                    location=candidate.location,
+                    remote=candidate.remote,
+                    employment_type=candidate.employment_type,
+                    min_years=candidate.min_years_experience,
+                    education_text=candidate.education_requirement,
+                    technologies=[name[:60] for name in candidate.technologies],
+                    responsibilities=candidate.responsibilities,
+                    responsibilities_are_role_specific=False,
+                    evidence=evidence,
+                    verified_at=now,
+                    education_status=(
+                        FieldStatus.PRESENT
+                        if candidate.education_requirement
+                        else FieldStatus.UNPARSED
+                    ),
+                    career_status=(
+                        FieldStatus.PRESENT
+                        if candidate.min_years_experience is not None
+                        else FieldStatus.UNPARSED
+                    ),
+                    employment_status=(
+                        FieldStatus.PRESENT if candidate.employment_type else FieldStatus.UNPARSED
+                    ),
+                    original_verified=False,
+                    evidence_state=EvidenceState.SEARCH_EVIDENCE_ONLY,
+                )
+            except ValueError:
+                self.errors.append("invalid search-evidence candidate")
+                continue
+            jobs.append(job)
+            if self.store is not None:
+                await self.store.set_candidate_status(url, "DELIVERED", "search evidence delivered")
+        return jobs

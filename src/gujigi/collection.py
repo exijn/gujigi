@@ -8,8 +8,8 @@ from time import monotonic
 from .company_origin import employer_origin
 from .database import Store
 from .geography import metric_region, posting_language
-from .models import Category, FieldStatus, Job, RecruitmentStatus
-from .policy import classify, eligible, is_excluded_role, is_it_role, matches_keyword
+from .models import EVIDENCE_STRENGTH, Category, EvidenceState, Job, RecruitmentStatus
+from .policy import assess_qualification, classify, disqualified, is_it_role, matches_keyword
 from .schedule import KST
 
 logger = logging.getLogger(__name__)
@@ -47,6 +47,9 @@ class Summary:
     posting_languages: dict[str, int] = field(default_factory=dict)
     employer_origins: dict[str, int] = field(default_factory=dict)
     candidate_regions: dict[str, int] = field(default_factory=dict)
+    search_evidence_only: int = 0
+    grade_counts: dict[str, int] = field(default_factory=dict)
+    ai_search_events: int = 0
 
 
 async def collect_once(store: Store, collectors) -> Summary:
@@ -98,11 +101,19 @@ async def collect_once(store: Store, collectors) -> Summary:
                 summary.invalid += 1
                 reject("invalid_record", invalid=True)
                 continue
-            if not job.original_verified or job.verified_at is None:
+            storable_evidence = job.evidence_state in {
+                EvidenceState.VERIFIED_ORIGINAL,
+                EvidenceState.VERIFIED_PLATFORM,
+                EvidenceState.SEARCH_EVIDENCE_ONLY,
+            }
+            if not storable_evidence or job.verified_at is None:
                 summary.invalid += 1
-                reject("unverified_original", invalid=True)
+                reject("insufficient_evidence", invalid=True)
                 continue
-            summary.verified += 1
+            if job.evidence_state == EvidenceState.SEARCH_EVIDENCE_ONLY:
+                summary.search_evidence_only += 1
+            else:
+                summary.verified += 1
             metrics["verified"] = metrics.get("verified", 0) + 1
             region = metric_region(job.location)
             summary.region_verified[region] = summary.region_verified.get(region, 0) + 1
@@ -119,11 +130,16 @@ async def collect_once(store: Store, collectors) -> Summary:
                 existing_id = await store.find_job_id(job)
                 if existing_id is not None:
                     previous = await store.job(existing_id)
-                    if previous:
+                    # Weaker evidence must never close out a more strongly verified record.
+                    if previous and EVIDENCE_STRENGTH.get(
+                        job.evidence_state, 0
+                    ) >= EVIDENCE_STRENGTH.get(previous.evidence_state, 0):
                         changed = previous.status != RecruitmentStatus.CLOSED
                         previous.status = RecruitmentStatus.CLOSED
                         previous.verified_at = job.verified_at
                         await store.save(previous)
+                    else:
+                        changed = False
                     if previous and changed:
                         summary.closed += 1
                         summary.updated_ids.append(existing_id)
@@ -142,38 +158,16 @@ async def collect_once(store: Store, collectors) -> Summary:
             ):
                 summary.duplicate += 1
                 continue
-            if not job.location:
-                summary.invalid += 1
-                reject("missing_location", invalid=True)
+            if previous is not None and EVIDENCE_STRENGTH.get(
+                job.evidence_state, 0
+            ) < EVIDENCE_STRENGTH.get(previous.evidence_state, 0):
+                # A transient approved-board miss must not downgrade a stronger record.
+                summary.duplicate += 1
                 continue
-            if job.min_years is not None and job.min_years >= 3:
+            excluded, exclusion_reason = disqualified(job)
+            if excluded:
                 summary.rejected += 1
-                reject("minimum career exceeds two years")
-                continue
-            if job.education_status in {FieldStatus.UNPARSED, FieldStatus.CONFLICT}:
-                summary.invalid += 1
-                reject("education_unresolved", invalid=True)
-                continue
-            if job.career_status in {FieldStatus.UNPARSED, FieldStatus.CONFLICT}:
-                summary.invalid += 1
-                reject("career_unresolved", invalid=True)
-                continue
-            if job.employment_status in {FieldStatus.UNPARSED, FieldStatus.CONFLICT}:
-                summary.invalid += 1
-                reject("employment_unresolved", invalid=True)
-                continue
-            if job.employment_type is None:
-                summary.invalid += 1
-                reject("employment_missing", invalid=True)
-                continue
-            allowed, reason = eligible(job)
-            if not allowed or job.status == RecruitmentStatus.CLOSED:
-                summary.rejected += 1
-                reject(str(reason or "closed"))
-                continue
-            if is_excluded_role(job.title):
-                summary.rejected += 1
-                reject("excluded_role")
+                reject(exclusion_reason)
                 continue
             if job.category is None:
                 job.category = classify(job.title, job.responsibilities or "")
@@ -190,9 +184,16 @@ async def collect_once(store: Store, collectors) -> Summary:
                 summary.rejected += 1
                 reject("non_it_role")
                 continue
+            assessment = assess_qualification(job)
+            job.recommendation_grade = assessment.grade
+            job.mismatches = assessment.mismatches
+            job.unresolved = assessment.unresolved
             summary.eligible += 1
             metrics["eligible"] = metrics.get("eligible", 0) + 1
             summary.region_eligible[region] = summary.region_eligible.get(region, 0) + 1
+            summary.grade_counts[assessment.grade.value] = (
+                summary.grade_counts.get(assessment.grade.value, 0) + 1
+            )
             try:
                 _, created = await store.save(job)
             except (OSError, ValueError, TypeError, sqlite3.Error):

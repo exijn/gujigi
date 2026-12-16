@@ -1,9 +1,10 @@
 from gujigi.collectors import plain
-from gujigi.models import Category, Job
+from gujigi.models import Category, Job, MatchState
 from gujigi.policy import (
+    assess_qualification,
     business_type,
     classify,
-    eligible,
+    disqualified,
     extract_technologies,
     is_it_role,
     mandatory_degree,
@@ -27,30 +28,80 @@ def posting(**changes):
 
 
 def test_korean_career_and_education_policy():
-    assert eligible(posting(career_text="\uc2e0\uc785", entry_level=True))[0]
-    assert eligible(posting(min_years=2, career_text="\uacbd\ub825 2\ub144 \uc774\uc0c1"))[0]
-    assert not eligible(posting(min_years=3, career_text="\uacbd\ub825 3\ub144 \uc774\uc0c1"))[0]
-    assert eligible(posting(education_text="\ub300\uc878 \uc6b0\ub300"))[0]
-    assert not eligible(posting(education_text="\ub300\uc878 \ud544\uc218"))[0]
-    assert not eligible(posting(education_text="\uc804\ubb38\ub300 \uc774\uc0c1"))[0]
-    assert not eligible(posting(education_text="Bachelor's degree"))[0]
-    assert not eligible(posting(title="Game Security Engineer (5년 이상)"))[0]
-    assert not eligible(posting(title="Backend Engineer (3+ years)"))[0]
+    assert (
+        assess_qualification(posting(career_text="\uc2e0\uc785", entry_level=True)).experience
+        != MatchState.MISMATCH
+    )
+    assert (
+        assess_qualification(
+            posting(min_years=2, career_text="\uacbd\ub825 2\ub144 \uc774\uc0c1")
+        ).experience
+        == MatchState.MATCH
+    )
+    assert (
+        assess_qualification(
+            posting(min_years=3, career_text="\uacbd\ub825 3\ub144 \uc774\uc0c1")
+        ).experience
+        == MatchState.MISMATCH
+        and not disqualified(posting(min_years=3, career_text="\uacbd\ub825 3\ub144 \uc774\uc0c1"))[
+            0
+        ]
+    )
+    assert (
+        assess_qualification(posting(education_text="\ub300\uc878 \uc6b0\ub300")).education
+        != MatchState.MISMATCH
+    )
+    assert (
+        assess_qualification(posting(education_text="\ub300\uc878 \ud544\uc218")).education
+        == MatchState.MISMATCH
+    )
+    assert (
+        assess_qualification(posting(education_text="\uc804\ubb38\ub300 \uc774\uc0c1")).education
+        == MatchState.MISMATCH
+    )
+    assert (
+        assess_qualification(posting(education_text="Bachelor's degree")).education
+        == MatchState.MISMATCH
+    )
+    assert (
+        assess_qualification(posting(title="Game Security Engineer (5년 이상)")).experience
+        == MatchState.MISMATCH
+    )
+    assert (
+        assess_qualification(posting(title="Backend Engineer (3+ years)")).experience
+        == MatchState.MISMATCH
+    )
 
 
 def test_employment_scope():
-    assert eligible(posting(employment_type="\uc815\uaddc\uc9c1"))[0]
-    assert eligible(posting(employment_type="\uacc4\uc57d\uc9c1"))[0]
-    assert eligible(posting(employment_type="\ucc44\uc6a9\uc5f0\uacc4\ud615 \uc778\ud134"))[0]
-    assert not eligible(posting(employment_type="\uc77c\ubc18 \uc778\ud134"))[0]
-    assert not eligible(posting(employment_type="Part-time"))[0]
-    assert not eligible(posting(employment_type=None))[0]
+    assert not disqualified(posting(employment_type="\uc815\uaddc\uc9c1"))[0]
+    assert not disqualified(posting(employment_type="\uacc4\uc57d\uc9c1"))[0]
+    assert not disqualified(posting(employment_type="\ucc44\uc6a9\uc5f0\uacc4\ud615 \uc778\ud134"))[
+        0
+    ]
+    assert (
+        not disqualified(posting(employment_type="\uc77c\ubc18 \uc778\ud134"))[0]
+        and assess_qualification(
+            posting(employment_type="\uc77c\ubc18 \uc778\ud134")
+        ).employment_type
+        == MatchState.NOT_APPLICABLE
+    )
+    assert not disqualified(posting(employment_type="Part-time"))[0]
+    assert (
+        not disqualified(posting(employment_type=None))[0]
+        and assess_qualification(posting(employment_type=None)).employment_type
+        == MatchState.UNKNOWN
+    )
 
 
 def test_preferred_experience_does_not_become_mandatory():
     text = "Required Qualifications: Python. Preferred Qualifications: 5 years experience."
     assert "5 years" not in mandatory_text(text)
-    assert not eligible(posting(min_years=3, entry_level=True))[0]
+    assert (
+        assess_qualification(posting(min_years=3, entry_level=True)).experience
+        == MatchState.MISMATCH
+        and not disqualified(posting(min_years=3, entry_level=True))[0]
+    )
     assert minimum_experience("2+ years shipping production software") == 2
     assert minimum_experience("At least 3 years of experience") == 3
     assert minimum_experience("At least three years of experience") == 3

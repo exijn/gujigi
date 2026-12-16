@@ -105,6 +105,11 @@ def summary_embed(
         for category in Category
     )
     embed.add_field(name="직무별 신규 공고", value=categories, inline=False)
+    if summary.grade_counts:
+        grades = " · ".join(
+            f"{grade} {summary.grade_counts.get(grade, 0)}건" for grade in ("S", "A", "B", "C")
+        )
+        embed.add_field(name="추천 등급 분포", value=grades, inline=False)
     if summary.collector_status:
         states = []
         for name, state in summary.collector_status.items():
@@ -137,8 +142,10 @@ def summary_embed(
     ):
         ai_line = (
             f"후보 {summary.ai_discovered_candidates} · 고유 URL {summary.ai_unique_candidates} · "
-            f"원문 확인 {summary.ai_verified_postings} · 신규 적격 {summary.ai_new_eligible}\n"
+            f"원문 확인 {summary.ai_verified_postings} · 검색 결과 발송 {summary.search_evidence_only} · "
+            f"신규 적격 {summary.ai_new_eligible}\n"
             f"새 게시판 {summary.ai_new_boards} · 검증 대기 {summary.candidate_pending} · "
+            f"웹 검색(근사치) {summary.ai_search_events}회 · "
             f"실행 {summary.ai_duration_seconds:.1f}초"
         )
         if summary.ai_failure_reasons:

@@ -12,8 +12,8 @@ from gujigi.collectors import AshbyCollector, GreenhouseCollector, LeverCollecto
 from gujigi.database import Store
 from gujigi.discord_ui import posting_embed, safe
 from gujigi.main import run
-from gujigi.models import Category, FieldStatus, Job
-from gujigi.policy import classify, eligible
+from gujigi.models import Category, FieldStatus, Job, MatchState
+from gujigi.policy import assess_qualification, classify, disqualified, eligible
 from gujigi.schedule import due_today, reminder_offsets
 
 
@@ -37,7 +37,8 @@ def test_education():
     )
     assert eligible(job)[0]
     job.education_text = "학사 필수"
-    assert not eligible(job)[0]
+    assert assess_qualification(job).education == MatchState.MISMATCH
+    assert not disqualified(job)[0]
     job.education_text = None
     job.title = "Senior Backend Engineer"
     job.entry_level = None
@@ -60,7 +61,8 @@ def test_original_requirement_overrides_short_education_excerpt():
             )
         ],
     )
-    assert eligible(job) == (False, "mandatory degree in original text")
+    assert assess_qualification(job).education == MatchState.MISMATCH
+    assert not disqualified(job)[0]
 
 
 def test_mandatory_bachelors_or_masters_degree_is_excluded():
@@ -79,7 +81,8 @@ def test_mandatory_bachelors_or_masters_degree_is_excluded():
             )
         ],
     )
-    assert eligible(job) == (False, "mandatory degree in original text")
+    assert assess_qualification(job).education == MatchState.MISMATCH
+    assert not disqualified(job)[0]
 
 
 def test_degree_or_one_year_experience_remains_eligible():
@@ -98,6 +101,7 @@ def test_degree_or_one_year_experience_remains_eligible():
         ],
     )
     assert eligible(job) == (True, "eligible")
+    assert assess_qualification(job).education == MatchState.MATCH
 
 
 @pytest.mark.asyncio
@@ -124,6 +128,7 @@ async def test_store(tmp_path):
             (11,),
             (12,),
             (13,),
+            (14,),
         ]
         assert {column[1] for column in columns} >= {
             "verified_at",
@@ -391,11 +396,11 @@ async def test_favorite_reminder_is_idempotent(tmp_path):
 
 @pytest.mark.asyncio
 async def test_recheck_is_distributed_and_favorites_are_daily(tmp_path):
-    from datetime import date, timedelta
+    from datetime import timedelta
 
     store = Store(tmp_path / "recheck.db")
     await store.initialize()
-    today = date(2026, 12, 4)
+    today = datetime.now(UTC).date()
     job = Job(
         company="Example",
         title="Backend Engineer",
@@ -770,8 +775,8 @@ def test_production_startup_rejects_missing_recruitment_boards(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_codex_worker_is_unavailable_without_dedicated_auth(tmp_path):
-    status, candidates = await discover(tmp_path)
-    assert (status, candidates) == ("AUTH_REQUIRED", [])
+    status, candidates, web_search_events = await discover(tmp_path)
+    assert (status, candidates, web_search_events) == ("AUTH_REQUIRED", [], 0)
     assert Discovery.model_validate({"candidates": []}).candidates == []
 
 

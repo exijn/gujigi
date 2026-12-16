@@ -10,7 +10,15 @@ from gujigi.collectors import role_responsibilities
 from gujigi.database import Store
 from gujigi.discord_ui import CLOSED_COLOR, posting_embed, posting_view
 from gujigi.display import CATEGORY_LABELS, STATE_LABELS, field_label, korean_time, source_label
-from gujigi.models import Category, FieldStatus, Job, RecruitmentStatus
+from gujigi.models import (
+    ApplicationStatus,
+    Category,
+    EvidenceState,
+    FieldStatus,
+    Grade,
+    Job,
+    RecruitmentStatus,
+)
 from gujigi.summary import (
     daily_text,
     reconstruct_legacy_summary,
@@ -107,9 +115,10 @@ def test_compact_posting_layout_and_korean_labels():
     assert embed.title == "주니어 백엔드 엔지니어"
     assert embed.author.name == "백엔드 · 모집 상태 미확인"
     assert embed.description == "**예시 회사**"
-    assert [field.inline for field in embed.fields[:6]] == [True] * 6
-    assert [field.value for field in embed.fields[:6]][2:4] == ["미명시", "미명시"]
-    assert embed.fields[4].value == "2026.12.31"
+    assert embed.fields[0].name == "증거 상태"
+    assert [field.inline for field in embed.fields[:7]] == [True] * 7
+    assert [field.value for field in embed.fields[1:7]][2:4] == ["미명시", "미명시"]
+    assert embed.fields[5].value == "2026.12.31"
     assert any(field.name == "주요 업무" for field in embed.fields)
     assert "Lever · 2026.12.05 18:16 KST" in embed.fields[-1].value
     assert embed.footer.text == "Gujigi job:7"
@@ -121,6 +130,50 @@ def test_compact_posting_layout_and_korean_labels():
     assert closed.color.value == CLOSED_COLOR
     assert "마감" in closed.author.name
     assert closed.footer.text == embed.footer.text
+
+
+def test_search_evidence_posting_shows_grade_and_mismatch():
+    job = Job(
+        company="Pilsang",
+        title="Backend Developer",
+        url="https://careers.pilsang.example/jobs/1",
+        source="codex-search:corporate:careers.pilsang.example",
+        category=Category.BACKEND,
+        evidence_state=EvidenceState.SEARCH_EVIDENCE_ONLY,
+        recommendation_grade=Grade.B,
+        mismatches=["requires at least 5 years of professional experience"],
+        unresolved=["employment type is not confirmed"],
+        original_verified=False,
+        verified_at=datetime(2026, 12, 10, 0, 0, tzinfo=UTC),
+    )
+    embed = posting_embed(job, 11)
+    assert "B" in embed.author.name
+    assert embed.fields[0].value == "검색 결과(원문 미검증)"
+    assert any(field.name == "자격 불일치" for field in embed.fields)
+    assert any(field.name == "확인 필요" for field in embed.fields)
+    assert "검색 시각" in embed.fields[-1].name
+
+
+def test_application_button_cycles_and_embed_shows_status():
+    job = Job(
+        company="Example",
+        title="Backend Engineer",
+        url="https://example.com/jobs/1",
+        source="lever:example",
+        category=Category.BACKEND,
+        original_verified=True,
+        verified_at=datetime(2026, 12, 10, 0, 0, tzinfo=UTC),
+        application_status=ApplicationStatus.APPLIED,
+    )
+    embed = posting_embed(job, 12)
+    assert any(field.name == "지원 현황" and field.value == "지원함" for field in embed.fields)
+    view = posting_view(job, 12, False, application_callback=lambda interaction: None)
+    custom_ids = [item.custom_id for item in view.children if item.custom_id]
+    assert "gujigi:application:12" in custom_ids
+    application_button = next(
+        item for item in view.children if item.custom_id == "gujigi:application:12"
+    )
+    assert application_button.label == "관심없음으로 표시"
 
 
 def test_missing_vs_unparsed_and_long_untrusted_content():
@@ -407,8 +460,8 @@ async def test_historical_refresh_enriches_verified_role_section_without_resendi
     bot.channels_by_name["백엔드"] = Channel()
     try:
         assert await bot.refresh_existing_presentation()
-        assert edits[0]["embed"].fields[6].name == "주요 업무"
-        assert "Design APIs" in edits[0]["embed"].fields[6].value
+        assert edits[0]["embed"].fields[7].name == "주요 업무"
+        assert "Design APIs" in edits[0]["embed"].fields[7].value
         assert (await store.job(job_id)).responsibilities_are_role_specific
         assert await store.message_id(job_id, "BACKEND") == "321"
         assert await store.counts() == (1, 0)

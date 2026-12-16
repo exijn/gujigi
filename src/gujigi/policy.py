@@ -1,6 +1,7 @@
 import re
 
-from .models import Category, Job, RecruitmentStatus
+from .models import Category, Grade, Job, MatchState, RecruitmentStatus
+from .profile import OWNER, core_technology_overlap
 
 BACKEND = re.compile(
     r"backend|back-end|server (?:engineer|developer)|\ubc31\uc5d4\ub4dc|\uc11c\ubc84 \uac1c\ubc1c|(?:java|kotlin|spring) \uac1c\ubc1c",
@@ -281,36 +282,112 @@ def business_type(description: str) -> str | None:
     )
 
 
-def eligible(job: Job) -> tuple[bool, str]:
+def disqualified(job: Job) -> tuple[bool, str]:
+    """True exclusion only: closed, non-engineering, or confirmed senior-only roles.
+
+    Everything else (degree, experience, employment type, internship conversion) is a
+    graded qualification dimension via assess_qualification, not a silent reject -- the
+    owner's judgement, not a filter, makes the final call. See docs/discovery-overhaul.md.
+    """
     if job.status == RecruitmentStatus.CLOSED:
-        return False, "closed"
+        return True, "closed"
     if SENIOR.search(job.title) and job.entry_level is not True:
-        return False, "senior-only role"
+        return True, "senior-only role"
+    if is_excluded_role(job.title):
+        return True, "excluded_role"
+    return False, ""
+
+
+def eligible(job: Job) -> tuple[bool, str]:
+    """Deprecated alias kept for callers not yet migrated to disqualified()."""
+    excluded, reason = disqualified(job)
+    return not excluded, reason or "eligible"
+
+
+def _experience_match(job: Job) -> tuple[MatchState, str | None]:
     title_minimum = minimum_experience(job.title)
-    if (job.min_years is not None and job.min_years >= 3) or (
-        title_minimum is not None and title_minimum >= 3
-    ):
-        return False, "minimum career exceeds two years"
-    if job.entry_level is False and job.min_years is None:
-        return False, "entry level excluded"
+    minimum = job.min_years if job.min_years is not None else title_minimum
+    if minimum is None:
+        if job.entry_level is False:
+            return MatchState.MISMATCH, "entry level explicitly excluded"
+        return MatchState.UNKNOWN, None
+    if minimum > OWNER.max_entry_level_years:
+        return (
+            MatchState.MISMATCH,
+            f"requires at least {minimum} years of professional experience",
+        )
+    return MatchState.MATCH, None
+
+
+def _education_match(job: Job) -> tuple[MatchState, str | None]:
     education = job.education_text or ""
-    if mandatory_degree(education):
-        return False, "mandatory degree"
-    if job.evidence and mandatory_degree(" ".join(job.evidence)):
-        return False, "mandatory degree in original text"
-    if not job.evidence and education and mandatory_degree(f"Required: {education}"):
-        return False, "mandatory degree"
+    degree = mandatory_degree(education)
+    if not degree and job.evidence:
+        degree = mandatory_degree(" ".join(job.evidence))
+    if not degree and not job.evidence and education:
+        degree = mandatory_degree(f"Required: {education}")
+    if degree:
+        return MatchState.MISMATCH, "requires a mandatory degree the owner does not yet hold"
+    if job.education_status.value == "UNPARSED" and not education:
+        return MatchState.UNKNOWN, None
+    return MatchState.MATCH, None
+
+
+def _employment_match(job: Job) -> tuple[MatchState, str | None]:
     employment = (job.employment_type or "").casefold()
     if not employment:
-        return False, "unverified employment type"
+        return MatchState.UNKNOWN, None
     if ("\uc778\ud134" in employment or "intern" in employment) and not re.search(
         r"\uc804\ud658|\uc5f0\uacc4|conversion", employment
     ):
-        return False, "internship without conversion"
-    if not re.search(
-        r"full[ -]?time|contract|permanent|fixed[ -]?term|"
-        r"\uc815\uaddc\uc9c1|\uacc4\uc57d\uc9c1|\ucc44\uc6a9\uc5f0\uacc4\ud615",
-        employment,
-    ):
-        return False, "unsupported employment type"
-    return True, "eligible"
+        return MatchState.NOT_APPLICABLE, None
+    return MatchState.MATCH, None
+
+
+class Assessment:
+    __slots__ = ("education", "employment_type", "experience", "grade", "mismatches", "unresolved")
+
+    def __init__(self):
+        self.education = MatchState.UNKNOWN
+        self.experience = MatchState.UNKNOWN
+        self.employment_type = MatchState.UNKNOWN
+        self.mismatches: list[str] = []
+        self.unresolved: list[str] = []
+        self.grade = Grade.C
+
+
+def assess_qualification(job: Job) -> Assessment:
+    """Grade a non-excluded job for the owner's profile; never fabricates missing data."""
+    assessment = Assessment()
+    excluded, _ = disqualified(job)
+    if excluded:
+        assessment.grade = Grade.EXCLUDED
+        return assessment
+    assessment.experience, experience_reason = _experience_match(job)
+    assessment.education, education_reason = _education_match(job)
+    assessment.employment_type, _ = _employment_match(job)
+    if assessment.experience == MatchState.MISMATCH and experience_reason:
+        assessment.mismatches.append(experience_reason)
+    if assessment.education == MatchState.MISMATCH and education_reason:
+        assessment.mismatches.append(education_reason)
+    if assessment.experience == MatchState.UNKNOWN:
+        assessment.unresolved.append("required years of experience is not confirmed")
+    if assessment.education == MatchState.UNKNOWN:
+        assessment.unresolved.append("education requirement is not confirmed")
+    if assessment.employment_type == MatchState.UNKNOWN:
+        assessment.unresolved.append("employment type is not confirmed")
+    relevant_category = job.category in {Category.BACKEND, Category.JUNIOR, Category.DEVOPS}
+    overlap = core_technology_overlap(job.technologies)
+    has_mismatch = bool(assessment.mismatches)
+    has_unknown = bool(assessment.unresolved)
+    if has_mismatch:
+        assessment.grade = (
+            Grade.B if (relevant_category or job.category == Category.PM) else Grade.C
+        )
+    elif relevant_category and overlap and not has_unknown:
+        assessment.grade = Grade.S
+    elif relevant_category or job.category == Category.PM or overlap:
+        assessment.grade = Grade.A
+    else:
+        assessment.grade = Grade.C
+    return assessment

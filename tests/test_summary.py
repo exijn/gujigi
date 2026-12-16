@@ -41,3 +41,17 @@ def test_summary_embed_reports_evidence_backed_pending_regions():
     embed = summary_embed_from_payload(summary_payload(summary, "2026-12-08", []))
     fields = {field.name: field.value for field in embed.fields}
     assert fields["원문 검증 대기 후보"] == "3건 · 지역 확인 2건"
+
+
+def test_summary_embed_reports_grade_distribution_and_search_evidence():
+    summary = Summary(
+        grade_counts={"S": 1, "A": 2, "B": 3, "C": 0},
+        search_evidence_only=4,
+        ai_search_events=12,
+        collector_status={"codex_baseline": "SUCCESS"},
+    )
+    embed = summary_embed_from_payload(summary_payload(summary, "2026-12-09", []))
+    fields = {field.name: field.value for field in embed.fields}
+    assert fields["추천 등급 분포"] == "S 1건 · A 2건 · B 3건 · C 0건"
+    assert "검색 결과 발송 4" in fields["Codex 웹 검색"]
+    assert "웹 검색(근사치) 12회" in fields["Codex 웹 검색"]

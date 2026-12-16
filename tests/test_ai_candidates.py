@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from gujigi.ai_candidates import (
+    SearchEvidenceCollector,
     VerifiedCandidateCollector,
     board_identity,
     candidate_url,
@@ -15,7 +16,7 @@ from gujigi.bot import GujigiBot
 from gujigi.codex_worker import Candidate
 from gujigi.collection import Summary, collect_once
 from gujigi.database import Store, official_career_evidence_url
-from gujigi.models import Job
+from gujigi.models import Category, EvidenceState, Grade, Job
 from gujigi.schedule import KST
 
 
@@ -191,6 +192,175 @@ async def test_ai_candidate_requires_approved_original_board():
 
 
 @pytest.mark.asyncio
+async def test_search_evidence_collector_delivers_leftover_candidate(tmp_path):
+    """The core discovery-to-delivery fix: a non-ATS-matched Codex lead is no longer
+    stuck in candidate_queue forever -- it becomes a clearly-labelled SEARCH_EVIDENCE_ONLY
+    job instead."""
+    store = Store(tmp_path / "search-evidence.db")
+    await store.initialize()
+    candidates = [
+        Candidate(
+            company="Pilsang",
+            title="Backend Developer",
+            url="https://careers.pilsang.example/jobs/42",
+            location="Seoul",
+            employment_type="정규직",
+            technologies=["Spring Boot", "Kotlin"],
+        )
+    ]
+    evidence_collector = VerifiedCandidateCollector(candidates, [], store)
+    search_collector = SearchEvidenceCollector(evidence_collector, store)
+    summary = await collect_once(store, [evidence_collector, search_collector])
+    assert summary.search_evidence_only == 1
+    assert summary.verified == 0
+    assert summary.created == 1
+    jobs, _ = await store.counts()
+    assert jobs == 1
+    saved = await store.job(1)
+    assert saved.evidence_state == EvidenceState.SEARCH_EVIDENCE_ONLY
+    assert saved.original_verified is False
+    assert saved.recommendation_grade in {Grade.S, Grade.A, Grade.B, Grade.C}
+    assert await store.candidate_pending_count() == 0
+
+
+@pytest.mark.asyncio
+async def test_search_evidence_collector_grades_degree_mismatch_without_dropping_it(tmp_path):
+    store = Store(tmp_path / "search-evidence-mismatch.db")
+    await store.initialize()
+    candidates = [
+        Candidate(
+            company="Pilsang",
+            title="Backend Developer",
+            url="https://careers.pilsang.example/jobs/43",
+            location="Seoul",
+            employment_type="정규직",
+            education_requirement="Bachelor's degree required",
+            technologies=["Java"],
+        )
+    ]
+    evidence_collector = VerifiedCandidateCollector(candidates, [], store)
+    search_collector = SearchEvidenceCollector(evidence_collector, store)
+    summary = await collect_once(store, [evidence_collector, search_collector])
+    assert summary.created == 1
+    saved = await store.job(1)
+    assert saved.recommendation_grade != Grade.EXCLUDED
+    assert any("degree" in mismatch for mismatch in saved.mismatches)
+
+
+@pytest.mark.asyncio
+async def test_search_evidence_collector_never_delivers_wanted_leads(tmp_path):
+    store = Store(tmp_path / "search-evidence-wanted.db")
+    await store.initialize()
+    candidates = [
+        Candidate(
+            company="Example",
+            title="Backend Developer",
+            url="https://www.wanted.co.kr/wd/12345",
+        )
+    ]
+    evidence_collector = VerifiedCandidateCollector(candidates, [], store)
+    search_collector = SearchEvidenceCollector(evidence_collector, store)
+    summary = await collect_once(store, [evidence_collector, search_collector])
+    assert summary.created == 0
+    jobs, _ = await store.counts()
+    assert jobs == 0
+    assert await store.candidate_pending_count() == 1
+
+
+@pytest.mark.asyncio
+async def test_search_evidence_collector_does_not_redeliver_owner_rejected_candidate(tmp_path):
+    store = Store(tmp_path / "search-evidence-rejected.db")
+    await store.initialize()
+    url = "https://careers.pilsang.example/jobs/44"
+    assert await store.queue_candidate(
+        url, "Pilsang", "Backend Developer", "candidate:careers.pilsang.example"
+    ) == ("PENDING")
+    pending_id = (await store.pending_candidates())[0][0]
+    assert await store.reject_candidate(pending_id, "owner declined")
+    candidates = [Candidate(company="Pilsang", title="Backend Developer", url=url)]
+    evidence_collector = VerifiedCandidateCollector(candidates, [], store)
+    search_collector = SearchEvidenceCollector(evidence_collector, store)
+    summary = await collect_once(store, [evidence_collector, search_collector])
+    assert summary.created == 0
+    jobs, _ = await store.counts()
+    assert jobs == 0
+
+
+@pytest.mark.asyncio
+async def test_search_evidence_never_downgrades_a_verified_original_job(tmp_path):
+    """A transient approved-board miss on rediscovery must not overwrite the stronger record."""
+    store = Store(tmp_path / "no-downgrade.db")
+    await store.initialize()
+    verified = Job(
+        company="Example",
+        title="Backend Engineer",
+        url="https://job-boards.greenhouse.io/example/jobs/77",
+        source="greenhouse:example",
+        category=Category.BACKEND,
+        location="Seoul",
+        original_verified=True,
+        verified_at=datetime.now(UTC),
+    )
+    await store.save(verified)
+
+    candidates = [
+        Candidate(
+            company="Example",
+            title="Backend Engineer",
+            url="https://job-boards.greenhouse.io/example/jobs/77",
+        )
+    ]
+    evidence_collector = VerifiedCandidateCollector(candidates, [], store)
+    search_collector = SearchEvidenceCollector(evidence_collector, store)
+    summary = await collect_once(store, [evidence_collector, search_collector])
+    assert summary.created == 0
+    saved = await store.job(1)
+    assert saved.evidence_state == EvidenceState.VERIFIED_ORIGINAL
+    assert saved.location == "Seoul"
+
+
+@pytest.mark.asyncio
+async def test_weak_evidence_cannot_close_a_strongly_verified_job(tmp_path):
+    """Only equally-or-more-strongly-verified evidence may mark a posting CLOSED."""
+    store = Store(tmp_path / "no-weak-close.db")
+    await store.initialize()
+    verified = Job(
+        company="Example",
+        title="Backend Engineer",
+        url="https://job-boards.greenhouse.io/example/jobs/88",
+        source="greenhouse:example",
+        category=Category.BACKEND,
+        status="OPEN",
+        original_verified=True,
+        verified_at=datetime.now(UTC),
+    )
+    await store.save(verified)
+    weak_closed_claim = Job(
+        company="Example",
+        title="Backend Engineer",
+        url="https://job-boards.greenhouse.io/example/jobs/88",
+        source="codex-search:corporate:example.com",
+        category=Category.BACKEND,
+        status="CLOSED",
+        evidence_state="SEARCH_EVIDENCE_ONLY",
+        verified_at=datetime.now(UTC),
+    )
+
+    class WeakCollector:
+        name = "codex_search_evidence"
+        errors = ()
+
+        async def collect(self):
+            return [weak_closed_claim]
+
+    summary = await collect_once(store, [WeakCollector()])
+    assert summary.closed == 0
+    saved = await store.job(1)
+    assert saved.status == "OPEN"
+    assert saved.evidence_state == EvidenceState.VERIFIED_ORIGINAL
+
+
+@pytest.mark.asyncio
 async def test_ai_verified_candidates_survive_later_board_timeout():
     approved = Job(
         company="Example",
@@ -260,7 +430,7 @@ async def test_ai_collector_clears_previous_run_errors():
 async def test_ai_daily_passes_are_bounded(monkeypatch, tmp_path):
     calls = []
 
-    async def fake_submit(_spool, *, expanded, deep, keywords):
+    async def fake_submit(_spool, *, expanded, deep, keywords, **_kwargs):
         calls.append(expanded)
         return SimpleNamespace(status="SUCCESS", candidates=[])
 
@@ -283,7 +453,7 @@ async def test_ai_daily_passes_are_bounded(monkeypatch, tmp_path):
 async def test_codex_daily_claim_survives_restart_and_source_only_skips(monkeypatch, tmp_path):
     calls = []
 
-    async def fake_submit(_spool, *, expanded, deep, keywords):
+    async def fake_submit(_spool, *, expanded, deep, keywords, **_kwargs):
         calls.append(expanded)
         return SimpleNamespace(status="SUCCESS", candidates=[])
 
@@ -330,7 +500,7 @@ async def test_codex_auth_failure_is_persisted_without_retry(monkeypatch, tmp_pa
 async def test_codex_timeout_allows_one_conditional_expanded_pass(monkeypatch, tmp_path):
     calls = []
 
-    async def fake_submit(_spool, *, expanded, deep, keywords):
+    async def fake_submit(_spool, *, expanded, deep, keywords, **_kwargs):
         calls.append(expanded)
         return SimpleNamespace(status="SUCCESS", candidates=[])
 
@@ -620,7 +790,7 @@ async def test_disabled_board_is_not_used_for_ai_verification(monkeypatch, tmp_p
         url="https://job-boards.greenhouse.io/example/jobs/1234567",
     )
 
-    async def fake_submit(_spool, *, expanded, keywords):
+    async def fake_submit(_spool, *, expanded, keywords, **_kwargs):
         return SimpleNamespace(status="SUCCESS", candidates=[candidate])
 
     approved = []

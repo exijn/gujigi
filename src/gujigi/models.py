@@ -1,7 +1,7 @@
 from datetime import date, datetime
 from enum import StrEnum
 
-from pydantic import BaseModel, ConfigDict, Field, HttpUrl
+from pydantic import BaseModel, ConfigDict, Field, HttpUrl, model_validator
 
 
 class Category(StrEnum):
@@ -25,6 +25,64 @@ class FieldStatus(StrEnum):
     CONFLICT = "CONFLICT"
 
 
+class EvidenceState(StrEnum):
+    """How a posting's existence/content was established; independent of recruitment status."""
+
+    VERIFIED_ORIGINAL = "VERIFIED_ORIGINAL"
+    VERIFIED_PLATFORM = "VERIFIED_PLATFORM"
+    SEARCH_EVIDENCE_ONLY = "SEARCH_EVIDENCE_ONLY"
+    UNVERIFIED = "UNVERIFIED"
+    INVALID = "INVALID"
+
+
+# Jobs may be stored with this evidence state in addition to full original verification.
+STORABLE_EVIDENCE_STATES = (
+    EvidenceState.VERIFIED_ORIGINAL,
+    EvidenceState.VERIFIED_PLATFORM,
+    EvidenceState.SEARCH_EVIDENCE_ONLY,
+)
+# A later discovery must never silently downgrade a stronger previously-recorded evidence
+# state (e.g. a transient approved-board miss must not overwrite a VERIFIED_ORIGINAL job
+# with a thinner SEARCH_EVIDENCE_ONLY rediscovery of the same URL).
+EVIDENCE_STRENGTH = {
+    EvidenceState.INVALID: 0,
+    EvidenceState.UNVERIFIED: 1,
+    EvidenceState.SEARCH_EVIDENCE_ONLY: 2,
+    EvidenceState.VERIFIED_PLATFORM: 3,
+    EvidenceState.VERIFIED_ORIGINAL: 3,
+}
+
+
+class MatchState(StrEnum):
+    """Per-dimension qualification comparison against the owner profile."""
+
+    MATCH = "MATCH"
+    PARTIAL_MATCH = "PARTIAL_MATCH"
+    MISMATCH = "MISMATCH"
+    UNKNOWN = "UNKNOWN"
+    NOT_APPLICABLE = "NOT_APPLICABLE"
+
+
+class Grade(StrEnum):
+    """Ranking preference, not a hiring probability. See docs/discovery-overhaul.md."""
+
+    S = "S"
+    A = "A"
+    B = "B"
+    C = "C"
+    EXCLUDED = "EXCLUDED"
+
+
+class ApplicationStatus(StrEnum):
+    NOT_APPLIED = "NOT_APPLIED"
+    INTERESTED = "INTERESTED"
+    APPLIED = "APPLIED"
+    INTERVIEW = "INTERVIEW"
+    REJECTED = "REJECTED"
+    OFFER = "OFFER"
+    NOT_INTERESTED = "NOT_INTERESTED"
+
+
 class Job(BaseModel):
     model_config = ConfigDict(validate_assignment=True)
 
@@ -42,6 +100,7 @@ class Job(BaseModel):
     education_text: str | None = None
     employment_type: str | None = None
     location: str | None = None
+    remote: bool | None = None
     salary: str | None = None
     technologies: list[str] = Field(default_factory=list)
     responsibilities: str | None = None
@@ -56,3 +115,19 @@ class Job(BaseModel):
     employment_status: FieldStatus = FieldStatus.UNPARSED
     original_verified: bool = False
     identity_key: str | None = None
+    evidence_state: EvidenceState | None = None
+    recommendation_grade: Grade | None = None
+    mismatches: list[str] = Field(default_factory=list)
+    unresolved: list[str] = Field(default_factory=list)
+    application_status: ApplicationStatus = ApplicationStatus.NOT_APPLIED
+    application_feedback: str | None = None
+
+    @model_validator(mode="after")
+    def _default_evidence_state(self) -> "Job":
+        if self.evidence_state is None:
+            self.evidence_state = (
+                EvidenceState.VERIFIED_ORIGINAL
+                if self.original_verified
+                else EvidenceState.UNVERIFIED
+            )
+        return self

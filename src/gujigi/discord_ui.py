@@ -5,14 +5,17 @@ import re
 import discord
 
 from .display import (
+    APPLICATION_LABELS,
     CATEGORY_LABELS,
+    EVIDENCE_LABELS,
+    GRADE_LABELS,
     STATUS_LABELS,
     field_label,
     korean_date,
     korean_time,
     source_label,
 )
-from .models import Category, Job, RecruitmentStatus
+from .models import ApplicationStatus, Category, EvidenceState, Job, RecruitmentStatus
 
 COLORS = {
     Category.BACKEND: 0x43A047,
@@ -66,6 +69,7 @@ def education_display(job: Job) -> str:
 def posting_embed(job: Job, job_id: int) -> discord.Embed:
     category = CATEGORY_LABELS[job.category or Category.OTHER]
     status = STATUS_LABELS[job.status]
+    evidence_state = job.evidence_state or EvidenceState.UNVERIFIED
     embed = discord.Embed(
         title=safe(job.title, 256),
         url=str(job.url),
@@ -74,7 +78,21 @@ def posting_embed(job: Job, job_id: int) -> discord.Embed:
         if job.status == RecruitmentStatus.CLOSED
         else COLORS[job.category or Category.OTHER],
     )
-    embed.set_author(name=f"{category} · {status}")
+    grade_suffix = (
+        f" · {GRADE_LABELS[job.recommendation_grade]}" if job.recommendation_grade else ""
+    )
+    embed.set_author(name=f"{category} · {status}{grade_suffix}")
+    embed.add_field(
+        name="증거 상태",
+        value=EVIDENCE_LABELS.get(evidence_state, "미검증"),
+        inline=True,
+    )
+    if job.application_status != ApplicationStatus.NOT_APPLIED:
+        embed.add_field(
+            name="지원 현황",
+            value=APPLICATION_LABELS.get(job.application_status, "미지원"),
+            inline=True,
+        )
     essentials = [
         ("근무 지역", job.location or "미확인"),
         ("고용 형태", field_label(job.employment_type, job.employment_status)),
@@ -98,9 +116,20 @@ def posting_embed(job: Job, job_id: int) -> discord.Embed:
         extras.append(f"등록일: {korean_date(job.posted_date)}")
     if extras:
         embed.add_field(name="추가 정보", value=" · ".join(extras), inline=False)
+    if job.mismatches:
+        embed.add_field(
+            name="자격 불일치", value=safe(" / ".join(job.mismatches), 500), inline=False
+        )
+    if job.unresolved:
+        embed.add_field(name="확인 필요", value=safe(" / ".join(job.unresolved), 500), inline=False)
+    verified_label = (
+        "검색 시각" if evidence_state == EvidenceState.SEARCH_EVIDENCE_ONLY else "원문 확인"
+    )
     verified = korean_time(job.verified_at) if job.verified_at else "확인 불가"
     embed.add_field(
-        name="출처 · 원문 확인", value=f"{source_label(job.source)} · {verified}", inline=False
+        name=f"출처 · {verified_label}",
+        value=f"{source_label(job.source)} · {verified}",
+        inline=False,
     )
     embed.set_footer(text=f"Gujigi job:{job_id}")
     return embed
@@ -113,7 +142,29 @@ def notice_embed(title: str, description: str, *, severity: str = "INFO") -> dis
     return discord.Embed(title=title, description=safe(description, 3000), color=color)
 
 
-def posting_view(job: Job, job_id: int, favorite: bool, callback=None) -> discord.ui.View:
+APPLICATION_CYCLE = {
+    ApplicationStatus.NOT_APPLIED: ApplicationStatus.APPLIED,
+    ApplicationStatus.INTERESTED: ApplicationStatus.APPLIED,
+    ApplicationStatus.APPLIED: ApplicationStatus.NOT_INTERESTED,
+    ApplicationStatus.INTERVIEW: ApplicationStatus.NOT_INTERESTED,
+    ApplicationStatus.OFFER: ApplicationStatus.NOT_INTERESTED,
+    ApplicationStatus.REJECTED: ApplicationStatus.NOT_INTERESTED,
+    ApplicationStatus.NOT_INTERESTED: ApplicationStatus.NOT_APPLIED,
+}
+APPLICATION_BUTTON_LABELS = {
+    ApplicationStatus.NOT_APPLIED: "지원함으로 표시",
+    ApplicationStatus.INTERESTED: "지원함으로 표시",
+    ApplicationStatus.APPLIED: "관심없음으로 표시",
+    ApplicationStatus.INTERVIEW: "관심없음으로 표시",
+    ApplicationStatus.OFFER: "관심없음으로 표시",
+    ApplicationStatus.REJECTED: "관심없음으로 표시",
+    ApplicationStatus.NOT_INTERESTED: "미지원으로 되돌리기",
+}
+
+
+def posting_view(
+    job: Job, job_id: int, favorite: bool, callback=None, application_callback=None
+) -> discord.ui.View:
     view = discord.ui.View(timeout=None)
     view.add_item(discord.ui.Button(label="공고 보기", url=str(job.url)))
     button = discord.ui.Button(
@@ -124,4 +175,12 @@ def posting_view(job: Job, job_id: int, favorite: bool, callback=None) -> discor
     if callback is not None:
         button.callback = callback
     view.add_item(button)
+    if application_callback is not None:
+        application_button = discord.ui.Button(
+            label=APPLICATION_BUTTON_LABELS.get(job.application_status, "지원함으로 표시"),
+            custom_id=f"gujigi:application:{job_id}",
+            style=discord.ButtonStyle.secondary,
+        )
+        application_button.callback = application_callback
+        view.add_item(application_button)
     return view

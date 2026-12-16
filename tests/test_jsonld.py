@@ -3,8 +3,8 @@ from datetime import UTC, datetime
 import pytest
 
 from gujigi.jsonld import job_postings, normalize_job_posting
-from gujigi.models import RecruitmentStatus
-from gujigi.policy import eligible
+from gujigi.models import MatchState, RecruitmentStatus
+from gujigi.policy import assess_qualification, disqualified
 
 
 def test_jsonld_arrays_and_graphs():
@@ -40,7 +40,8 @@ def test_job_posting_normalization_keeps_unknown_status_and_degree_evidence():
     )
     assert job.status == RecruitmentStatus.UNKNOWN
     assert job.company == "Example"
-    assert not eligible(job)[0]
+    assert not disqualified(job)[0]
+    assert assess_qualification(job).education == MatchState.MISMATCH
     data["url"] = "https://attacker.example/jobs/12"
     with pytest.raises(ValueError, match="differs"):
         normalize_job_posting(

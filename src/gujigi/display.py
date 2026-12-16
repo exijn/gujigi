@@ -2,7 +2,14 @@
 
 from datetime import date, datetime
 
-from .models import Category, FieldStatus, RecruitmentStatus
+from .models import (
+    ApplicationStatus,
+    Category,
+    EvidenceState,
+    FieldStatus,
+    Grade,
+    RecruitmentStatus,
+)
 from .schedule import KST
 
 CATEGORY_LABELS = {
@@ -19,6 +26,7 @@ SOURCE_LABELS = {
     "codex": "Codex",
     "codex_baseline": "Codex 기본 검색",
     "codex_expanded": "Codex 추가 검색",
+    "codex-search": "Codex 검색 결과(미검증)",
     "ordinary": "일반 수집",
     "fixture": "테스트 자료",
 }
@@ -44,6 +52,29 @@ STATUS_LABELS = {
     RecruitmentStatus.OPEN: "모집 중",
     RecruitmentStatus.CLOSED: "마감",
     RecruitmentStatus.UNKNOWN: "모집 상태 미확인",
+}
+EVIDENCE_LABELS = {
+    EvidenceState.VERIFIED_ORIGINAL: "원문 확인됨",
+    EvidenceState.VERIFIED_PLATFORM: "플랫폼 확인됨",
+    EvidenceState.SEARCH_EVIDENCE_ONLY: "검색 결과(원문 미검증)",
+    EvidenceState.UNVERIFIED: "미검증",
+    EvidenceState.INVALID: "무효",
+}
+GRADE_LABELS = {
+    Grade.S: "S · 최우선 추천",
+    Grade.A: "A · 추천",
+    Grade.B: "B · 도전/향후 기회",
+    Grade.C: "C · 참고용",
+    Grade.EXCLUDED: "제외",
+}
+APPLICATION_LABELS = {
+    ApplicationStatus.NOT_APPLIED: "미지원",
+    ApplicationStatus.INTERESTED: "관심 있음",
+    ApplicationStatus.APPLIED: "지원함",
+    ApplicationStatus.INTERVIEW: "면접 진행",
+    ApplicationStatus.REJECTED: "불합격",
+    ApplicationStatus.OFFER: "합격/오퍼",
+    ApplicationStatus.NOT_INTERESTED: "관심 없음",
 }
 
 

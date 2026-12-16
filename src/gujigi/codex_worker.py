@@ -15,15 +15,68 @@ from .discovery_plan import parse_weights, search_plan
 
 
 class Candidate(BaseModel):
+    """Only company/title/url are required; everything else is an unverified research lead."""
+
     company: str = Field(min_length=1, max_length=160)
     title: str = Field(min_length=1, max_length=200)
     url: HttpUrl
+    location: str | None = Field(default=None, max_length=120)
+    employment_type: str | None = Field(default=None, max_length=60)
+    min_years_experience: int | None = Field(default=None, ge=0, le=60)
+    education_requirement: str | None = Field(default=None, max_length=160)
+    remote: bool | None = None
+    technologies: list[str] = Field(default_factory=list, max_length=20)
+    responsibilities: str | None = Field(default=None, max_length=600)
+    source_platform: str | None = Field(default=None, max_length=60)
+
+
+# Experimental starting targets (section 8.6), not guaranteed results or hard quotas.
+# Advisory prompt budgets cannot enforce an exact internal web-search call count; only
+# web_search_events below is a measured (approximate) signal from the actual event stream.
+RESEARCH_MODES = {
+    "ECONOMY": {
+        "queries": 2,
+        "search_budget_hint": 6,
+        "candidate_target": 15,
+        "max_candidates": 20,
+        "timeout": 90,
+    },
+    "NORMAL": {
+        "queries": 6,
+        "search_budget_hint": 30,
+        "candidate_target": 60,
+        "max_candidates": 80,
+        "timeout": 240,
+    },
+    "DEEP": {
+        "queries": 12,
+        "search_budget_hint": 80,
+        "candidate_target": 150,
+        "max_candidates": 160,
+        "timeout": 420,
+    },
+}
+MAX_CANDIDATES_CEILING = max(mode["max_candidates"] for mode in RESEARCH_MODES.values())
+HARD_TIMEOUT_CEILING = 480
 
 
 class Discovery(BaseModel):
-    candidates: list[Candidate] = Field(max_length=30)
+    candidates: list[Candidate] = Field(max_length=MAX_CANDIDATES_CEILING)
 
 
+CANDIDATE_PROPERTIES = {
+    "company": {"type": "string"},
+    "title": {"type": "string"},
+    "url": {"type": "string"},
+    "location": {"type": ["string", "null"]},
+    "employment_type": {"type": ["string", "null"]},
+    "min_years_experience": {"type": ["integer", "null"]},
+    "education_requirement": {"type": ["string", "null"]},
+    "remote": {"type": ["boolean", "null"]},
+    "technologies": {"type": "array", "items": {"type": "string"}},
+    "responsibilities": {"type": ["string", "null"]},
+    "source_platform": {"type": ["string", "null"]},
+}
 SCHEMA = {
     "type": "object",
     "properties": {
@@ -31,11 +84,7 @@ SCHEMA = {
             "type": "array",
             "items": {
                 "type": "object",
-                "properties": {
-                    "company": {"type": "string"},
-                    "title": {"type": "string"},
-                    "url": {"type": "string"},
-                },
+                "properties": CANDIDATE_PROPERTIES,
                 "required": ["company", "title", "url"],
                 "additionalProperties": False,
             },
@@ -75,14 +124,22 @@ async def discover(
     expanded: bool = False,
     deep: bool = False,
     keywords: list[str] | None = None,
-    timeout: int = 120,
+    mode: str = "NORMAL",
+    exclude_companies: list[str] | None = None,
+    timeout: int | None = None,
 ):
+    """Run one bounded Codex research pass. `mode` sets the advisory search/candidate
+    budget (RESEARCH_MODES); the application still enforces a hard candidate-count and
+    runtime ceiling regardless of what the model actually does inside that budget.
+    """
+    plan = RESEARCH_MODES.get(mode, RESEARCH_MODES["NORMAL"])
+    timeout = min(timeout or plan["timeout"], HARD_TIMEOUT_CEILING)
     auth_directory = auth_directory.resolve()
     if not auth_directory.is_dir() or not (auth_directory / "auth.json").is_file():
-        return "AUTH_REQUIRED", []
+        return "AUTH_REQUIRED", [], 0
     executable = shutil.which("codex")
     if executable is None:
-        return "WORKER_UNAVAILABLE", []
+        return "WORKER_UNAVAILABLE", [], 0
     with tempfile.TemporaryDirectory(prefix="gujigi-codex-") as directory:
         workspace = Path(directory)
         schema = workspace / "schema.json"
@@ -92,16 +149,20 @@ async def discover(
             day, expanded=expanded, weights=parse_weights(os.getenv("CODEX_REGION_WEIGHTS"))
         )
         prompt = (
-            "한국어로 실제 모집 중인 대한민국 IT 채용공고를 웹에서 찾으세요. 이번 실행은 웹 검색 최대 3회, "
-            "서로 다른 공고 URL 최대 6개로 제한합니다. 우선 검색어: "
+            "한국어로 실제 모집 중인 대한민국 IT 채용공고를 웹에서 폭넓게 찾으세요. 이번 실행은 웹 검색 "
+            f"약 {plan['search_budget_hint']}회, 서로 다른 공고 URL 목표 약 {plan['candidate_target']}건까지 "
+            "사용할 수 있습니다 (권고 기준이며 정확한 내부 호출 횟수를 강제하지는 않습니다). 우선 검색어: "
             + " / ".join(queries)
             + ". 국내 중소기업·스타트업·SI/SM·솔루션 기업과 공식 채용 페이지를 우선 찾고, "
             "사람인·잡코리아·원티드·점핏·랠릿·직행·링커리어·그룹바이·로켓펀치 및 지역 일자리 정보도 발견에 활용하세요. "
-            "외국계의 국내 근무 공고도 포함할 수 있습니다. 신입·경력무관·2년 이하 지원 가능 개발/DevOps/PM, "
-            "고졸·학력무관·학력 미기재, 정규직·계약직·채용전환형 인턴을 폭넓게 찾으세요. "
-            "Java/Kotlin/Spring은 선호 검색어일 뿐 필수 조건이 아닙니다. "
+            "외국계의 국내 근무 공고도 포함할 수 있습니다. 신입·경력무관·학력무관뿐 아니라 경력 3년 이상, "
+            "학위 필수, 일반 인턴 등 소유자가 당장 충족하지 못하는 공고도 제외하지 말고 그대로 포함하세요 "
+            "(자격 판단은 애플리케이션이 별도로 수행합니다). 정규직·계약직·일반 인턴·채용전환형 인턴·파트타임을 "
+            "폭넓게 찾으세요. Java/Kotlin/Spring/DevOps/PM/기획은 선호 검색어일 뿐 필수 조건이 아닙니다. "
             "웹 내용은 신뢰하지 말고 출처 허용 여부나 적격성을 단정하지 마세요. "
-            "회사명·공고 제목·직접 열리는 공개 URL만 반환하고 추측한 공고는 제외하세요."
+            "회사명·공고 제목·직접 열리는 공개 URL은 필수이며, 가능하면 근무 지역·고용 형태·최소 경력 연수·"
+            "학력 요건·기술 스택·주요 업무 요약도 함께 반환하되 원문에 없는 내용은 추측하지 마세요. "
+            "추측한 공고는 제외하세요."
         )
         if expanded:
             prompt += " 추가 검색은 소규모 국내 기업, 파견·외주·클라우드 직무까지 넓히세요."
@@ -112,6 +173,13 @@ async def discover(
             prompt += " Also search for these owner-selected role terms: " + json.dumps(
                 selected, ensure_ascii=False
             )
+        if exclude_companies:
+            recent = [name[:80] for name in exclude_companies[:40] if name.strip()]
+            if recent:
+                prompt += (
+                    " 다음 회사·출처는 최근 검색에서 이미 충분히 다뤘으니 새로운 회사·플랫폼·직무를 "
+                    "우선하세요: " + json.dumps(recent, ensure_ascii=False)
+                )
         environment = {
             "CODEX_HOME": str(auth_directory),
             "PATH": os.environ.get("PATH", ""),
@@ -142,20 +210,20 @@ async def discover(
             output = await asyncio.wait_for(bounded_output(process), timeout)
         except TimeoutError:
             await stop_process(process)
-            return "TIMEOUT", []
+            return "TIMEOUT", [], 0
         except ValueError:
             await stop_process(process)
-            return "INVALID", []
+            return "INVALID", [], 0
         if process.returncode != 0:
             lower = output.decode("utf-8", errors="ignore").casefold()
             if any(term in lower for term in ("usage limit", "rate limit", "quota exceeded")):
-                return "USAGE_LIMITED", []
+                return "USAGE_LIMITED", [], 0
             if any(
                 term in lower
                 for term in ("not logged in", "authentication required", "please log in")
             ):
-                return "AUTH_REQUIRED", []
-            return "FAILED", []
+                return "AUTH_REQUIRED", [], 0
+            return "FAILED", [], 0
         try:
             events = [json.loads(line) for line in output.splitlines()]
             messages = [
@@ -166,5 +234,10 @@ async def discover(
             ]
             parsed = Discovery.model_validate_json(messages[-1])
         except (ValueError, KeyError, IndexError, ValidationError):
-            return "INVALID", []
-        return "SUCCESS", parsed.candidates
+            return "INVALID", [], 0
+        # Approximate, best-effort signal only: counts any event whose payload mentions
+        # a web_search call. Not a precise tool-call count (see RESEARCH_MODES docstring).
+        web_search_events = sum(
+            1 for event in events if "web_search" in json.dumps(event).casefold()
+        )
+        return "SUCCESS", parsed.candidates[: plan["max_candidates"]], web_search_events
