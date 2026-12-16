@@ -39,3 +39,27 @@ Moloco [공식 채용 페이지](https://www.moloco.com/company/careers)와 Gree
 Xsolla [공식 채용 페이지](https://xsolla.com/careers)의 Lever 원문 링크를 확인해 9번째 게시판으로 등록했다. 독립 시험과 운영 백필 모두 **발견·원문 확인 12, 적격 0, 제외 10, 무효 2, 오류 0**이었다. 운영 초기 백필 누적치는 **발견 150, 원문 확인 139, 기존 중복 1, 제외 86, 무효 62, 신규 적격 1**이다. Xsolla 반영 전 SQLite 온라인 백업을 임시 복원해 무결성 `ok`와 기존 공고 2건을 확인했고, 반영 후 운영 DB도 `integrity_check=ok`였다. 기존 발송 1건과 Moloco 신규 발송 대기 1건은 그대로 유지됐다.
 
 Gauss Labs [공식 채용 페이지](https://www.gausslabs.ai/career)의 Lever 연결을 확인해 10번째 게시판으로 등록했다. 독립 시험과 운영 백필 모두 **발견·원문 확인 13, 적격 0, 제외 12, 무효 1, 오류 0**이었다. 운영 초기 백필 누적치는 **발견 163, 원문 확인 152, 기존 중복 1, 제외 98, 무효 63, 신규 적격 1**이다. 스키마 v9는 게시판 회사 표시명을 영속 저장하며 기존 설정·공고·알림을 보존했다. 마이그레이션 전 온라인 백업을 임시 복원해 무결성 `ok`, 공고 2건, 기존 발송 1건을 확인했다. 운영 DB는 v9·`integrity_check=ok`, 승인·활성 게시판 10곳, 완료 백필 10곳, 기존 발송 1건과 신규 발송 대기 1건이며, 백필 재실행은 모두 `ALREADY_COMPLETE`였다.
+
+## 2026-12-16: 발견-발송 병목 해소 개편
+
+### 근본 원인 재확인
+
+소유자가 Codex를 켠 구직이보다 ChatGPT에 직접 검색을 요청하는 편이 더 유용한 결과를 준다고 느낀 핵심 원인을 코드 수준에서 재확인했다.
+
+1. `VerifiedCandidateCollector`가 승인된 원문 API(Greenhouse·Lever·Workable)와 정확히 일치하지 않는 후보를 전부 `candidate_queue`에 "source policy unconfirmed"로 무기한 대기시켰다 -- **Discord로 절대 전송되지 않았다.** POSTYPE·Tideflo 등 과거에 발견한 후보가 이 상태로 남아 있었다.
+2. 프롬프트가 "웹 검색 최대 3회, URL 최대 6개"로 고정돼 있었다.
+3. `policy.eligible()`이 학위 필수·경력 3년 이상·고용형태 미확인·일반 인턴을 모두 하드 리젝트해, 적격 공고가 거의 나오지 않았다(14개 게시판 235건 확인에 적격 5건).
+
+### 구현한 변경
+
+- **발견-발송 경로**: `ai_candidates.SearchEvidenceCollector`가 승인 게시판과 일치하지 않는 후보를 `evidence_state=SEARCH_EVIDENCE_ONLY` Job으로 변환해 같은 수집 파이프라인(`collect_once`)을 통과시킨다. 더 이상 승인 게시판 매칭을 발송의 전제 조건으로 쓰지 않는다. Wanted(명시적 자동 재사용 금지)만 예외로 제외한다.
+- **등급제 자격 평가**: `policy.disqualified()`(진짜 제외: 마감·비IT·시니어 전용)와 `policy.assess_qualification()`(학력/경력/고용형태를 MATCH/PARTIAL_MATCH/MISMATCH/UNKNOWN으로 평가, S/A/B/C/EXCLUDED 등급 산출)로 분리했다. 학위 필수·경력 3년 이상·일반 인턴은 더 이상 제외 사유가 아니라 Job에 기록되는 불일치 라벨이다.
+- **검색 예산 확대**: `codex_worker.RESEARCH_MODES`로 ECONOMY(약 6회/15건)·NORMAL(약 30회/60건)·DEEP(약 80회/150건)를 도입했다. 이는 애플리케이션이 강제하는 상한(최대 후보 160건, 최대 실행 480초)이 아니라 모델에게 주는 권고다.
+- **적응형 탐색 1차 구현**: 최근 `candidate_queue`에 쌓인 회사 목록을 프롬프트에 "이미 다룬 회사" 제외 힌트로 전달한다.
+- **Candidate 스키마 확장**: company/title/url 외에 location/employment_type/min_years_experience/education_requirement/remote/technologies/responsibilities/source_platform을 선택 필드로 받아 Discord 임베드에 그대로 노출한다(원문에 없는 값은 모델이 추측하지 않도록 프롬프트에 명시).
+- **지원 현황 추적**: `applications` 테이블과 Discord "지원함으로 표시" 버튼으로 `NOT_APPLIED/INTERESTED/APPLIED/INTERVIEW/REJECTED/OFFER/NOT_INTERESTED`를 기록한다. 모집 상태와 독립적이며, 기존 식별자 기반 중복 발송 방지가 그대로 "이미 지원한 공고 재알림 금지"에도 적용된다.
+- **DB 마이그레이션 v14**: `jobs.evidence_state`, `jobs.application_status` 컬럼과 `applications` 테이블을 추가(additive)했다. 기존 공고는 전부 `VERIFIED_ORIGINAL`로 백필된다. 마이그레이션 게이트 로직도 `MAX(version)<N`에서 `N not in applied`로 고쳤다 -- 전자는 이후 버전이 하나라도 존재하면 이전 버전의 재적용을 영구히 막는 잠재 결함이 있었다(v14 추가 직후 기존 멱등성 테스트 2건이 이를 드러냈다).
+
+### 검증
+
+`uv`가 이 로컬 환경에 설치돼 있지 않아 `.venv`(이전 세션에서 uv로 동기화됨)를 직접 사용했다. `pytest -q` 177 통과, `ruff check .`/`ruff format --check .` 통과, `docker compose config --quiet` 통과, `docker compose build gujigi collector-worker` 성공(컨테이너 내부에서 `uv sync --locked --no-dev` 재실행 포함), 빌드된 이미지에서 전체 모듈 import 확인. 실제 Codex 실행 벤치마크는 운영 서버 배포 후 별도로 측정해 이 문서 또는 별도 벤치마크 문서에 기록한다(아래 "실측 벤치마크" 참고, 작성 전이라면 아직 측정 전임).
