@@ -187,3 +187,54 @@ async def test_manual_collection_result_is_an_ephemeral_embed(tmp_path, monkeypa
         assert "신규 발송 1건" in embed.description
     finally:
         await bot.close()
+
+
+@pytest.mark.asyncio
+async def test_application_callback_applies_selected_status_from_select_menu(tmp_path):
+    """Phase 8: the callback must read the select menu's chosen value (not cycle through
+    a fixed sequence) and must be able to reach every ApplicationStatus, including ones a
+    single-button cycle could never reach (INTERESTED, INTERVIEW, OFFER, REJECTED)."""
+    from gujigi.models import Category, Job
+
+    store = Store(tmp_path / "application-select.db")
+    await store.initialize()
+    job = Job(
+        company="Example",
+        title="Backend Engineer",
+        url="https://example.com/jobs/1",
+        source="fixture",
+        category=Category.BACKEND,
+        original_verified=True,
+    )
+    from datetime import UTC, datetime
+
+    job.verified_at = datetime.now(UTC)
+    job_id, _ = await store.save(job)
+    bot = GujigiBot(store, {}, 42, 5)
+
+    class Interaction:
+        def __init__(self, value):
+            self.user = SimpleNamespace(id=42)
+            self.guild = SimpleNamespace(id=5)
+            self.data = {"values": [value]}
+            self.response = SimpleNamespace(defer=self._defer)
+            self.followup = SimpleNamespace(send=self._send)
+            self.sent = []
+
+        async def _defer(self, **_kwargs):
+            return None
+
+        async def _send(self, content=None, **_kwargs):
+            self.sent.append(content)
+
+    try:
+        callback = bot.application_callback(job_id)
+        for value in ("INTERESTED", "INTERVIEW", "OFFER", "REJECTED"):
+            interaction = Interaction(value)
+            await callback(interaction)
+            assert await store.application_status(job_id) == value
+            assert (
+                interaction.sent and value not in interaction.sent[0]
+            )  # Korean label, not raw enum
+    finally:
+        await bot.close()

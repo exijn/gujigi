@@ -149,29 +149,13 @@ def notice_embed(title: str, description: str, *, severity: str = "INFO") -> dis
     return discord.Embed(title=title, description=safe(description, 3000), color=color)
 
 
-APPLICATION_CYCLE = {
-    ApplicationStatus.NOT_APPLIED: ApplicationStatus.APPLIED,
-    ApplicationStatus.INTERESTED: ApplicationStatus.APPLIED,
-    ApplicationStatus.APPLIED: ApplicationStatus.NOT_INTERESTED,
-    ApplicationStatus.INTERVIEW: ApplicationStatus.NOT_INTERESTED,
-    ApplicationStatus.OFFER: ApplicationStatus.NOT_INTERESTED,
-    ApplicationStatus.REJECTED: ApplicationStatus.NOT_INTERESTED,
-    ApplicationStatus.NOT_INTERESTED: ApplicationStatus.NOT_APPLIED,
-}
-APPLICATION_BUTTON_LABELS = {
-    ApplicationStatus.NOT_APPLIED: "지원함으로 표시",
-    ApplicationStatus.INTERESTED: "지원함으로 표시",
-    ApplicationStatus.APPLIED: "관심없음으로 표시",
-    ApplicationStatus.INTERVIEW: "관심없음으로 표시",
-    ApplicationStatus.OFFER: "관심없음으로 표시",
-    ApplicationStatus.REJECTED: "관심없음으로 표시",
-    ApplicationStatus.NOT_INTERESTED: "미지원으로 되돌리기",
-}
-
-
 def posting_view(
     job: Job, job_id: int, favorite: bool, callback=None, application_callback=None
 ) -> discord.ui.View:
+    """Phase 8: the owner picks any of the 7 ApplicationStatus values directly from a
+    select menu, instead of cycling through a fixed NOT_APPLIED->APPLIED->NOT_INTERESTED
+    sequence one click at a time (V1's single-button cycle could not reach INTERESTED,
+    INTERVIEW, REJECTED, or OFFER at all)."""
     view = discord.ui.View(timeout=None)
     view.add_item(discord.ui.Button(label="공고 보기", url=str(job.url)))
     button = discord.ui.Button(
@@ -183,11 +167,18 @@ def posting_view(
         button.callback = callback
     view.add_item(button)
     if application_callback is not None:
-        application_button = discord.ui.Button(
-            label=APPLICATION_BUTTON_LABELS.get(job.application_status, "지원함으로 표시"),
-            custom_id=f"gujigi:application:{job_id}",
-            style=discord.ButtonStyle.secondary,
+        select = discord.ui.Select(
+            custom_id=f"gujigi:application-select:{job_id}",
+            placeholder="지원 현황 선택",
+            options=[
+                discord.SelectOption(
+                    label=APPLICATION_LABELS[status],
+                    value=status.value,
+                    default=status == job.application_status,
+                )
+                for status in ApplicationStatus
+            ],
         )
-        application_button.callback = application_callback
-        view.add_item(application_button)
+        select.callback = application_callback
+        view.add_item(select)
     return view

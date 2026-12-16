@@ -23,7 +23,7 @@ from .collectors import GreenhouseCollector, LeverCollector, WorkableCollector
 from .config import Settings, board_map
 from .database import POLICY_DOCS, Store, official_career_evidence_url
 from .delivery import deliver_pending
-from .discord_ui import APPLICATION_CYCLE, notice_embed, posting_embed, posting_view, safe
+from .discord_ui import notice_embed, posting_embed, posting_view, safe
 from .display import APPLICATION_LABELS, CATEGORY_LABELS, SOURCE_LABELS, STATE_LABELS
 from .models import ApplicationStatus, Category
 from .schedule import KST as SCHEDULE_KST
@@ -613,7 +613,14 @@ class GujigiBot(commands.Bot):
                     ephemeral=True,
                 )
                 return
-            next_status = APPLICATION_CYCLE.get(job.application_status, ApplicationStatus.APPLIED)
+            selected = (interaction.data or {}).get("values") or []
+            if not selected or selected[0] not in {status.value for status in ApplicationStatus}:
+                await interaction.followup.send(
+                    "\uc9c0\uc6d0 \ud604\ud669 \uac12\uc744 \ud655\uc778\ud560 \uc218 \uc5c6\uc2b5\ub2c8\ub2e4.",
+                    ephemeral=True,
+                )
+                return
+            next_status = ApplicationStatus(selected[0])
             await self.store.set_application_status(job_id, next_status.value)
             job.application_status = next_status
             await self.sync_favorite_views(job_id, job)

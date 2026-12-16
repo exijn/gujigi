@@ -154,7 +154,9 @@ def test_search_evidence_posting_shows_grade_and_mismatch():
     assert "검색 시각" in embed.fields[-1].name
 
 
-def test_application_button_cycles_and_embed_shows_status():
+def test_application_select_offers_all_states_and_embed_shows_status():
+    """Phase 8: all 7 ApplicationStatus values are directly selectable, not just a
+    NOT_APPLIED<->APPLIED<->NOT_INTERESTED cycle."""
     job = Job(
         company="Example",
         title="Backend Engineer",
@@ -169,11 +171,15 @@ def test_application_button_cycles_and_embed_shows_status():
     assert any(field.name == "지원 현황" and field.value == "지원함" for field in embed.fields)
     view = posting_view(job, 12, False, application_callback=lambda interaction: None)
     custom_ids = [item.custom_id for item in view.children if item.custom_id]
-    assert "gujigi:application:12" in custom_ids
-    application_button = next(
-        item for item in view.children if item.custom_id == "gujigi:application:12"
+    assert "gujigi:application-select:12" in custom_ids
+    select = next(
+        item for item in view.children if item.custom_id == "gujigi:application-select:12"
     )
-    assert application_button.label == "관심없음으로 표시"
+    assert {option.value for option in select.options} == {
+        status.value for status in ApplicationStatus
+    }
+    default_option = next(option for option in select.options if option.default)
+    assert default_option.value == ApplicationStatus.APPLIED.value
 
 
 def test_missing_vs_unparsed_and_long_untrusted_content():
