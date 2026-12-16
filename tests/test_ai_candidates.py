@@ -705,7 +705,7 @@ async def test_configured_board_is_not_collected_twice(monkeypatch, tmp_path):
         captured.extend(collectors)
         return Summary()
 
-    async def deliver_pending(*_args):
+    async def deliver_pending(*_args, **_kwargs):
         return 0, 0
 
     monkeypatch.setattr("gujigi.bot.collect_once", collect_once)
@@ -738,7 +738,7 @@ async def test_disabled_configured_board_is_skipped_by_daily_collection(monkeypa
         captured.extend(collectors)
         return Summary()
 
-    async def fake_deliver_pending(*_args):
+    async def fake_deliver_pending(*_args, **_kwargs):
         return 0, 0
 
     monkeypatch.setattr("gujigi.bot.collect_once", fake_collect_once)
@@ -770,7 +770,7 @@ async def test_dynamic_board_uses_persistent_company_name(monkeypatch, tmp_path)
         captured.extend(collectors)
         return Summary()
 
-    async def fake_deliver_pending(*_args):
+    async def fake_deliver_pending(*_args, **_kwargs):
         return 0, 0
 
     monkeypatch.setattr("gujigi.bot.collect_once", fake_collect_once)

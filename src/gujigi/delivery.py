@@ -12,10 +12,16 @@ async def deliver_pending(
     application_callback_factory=None,
     *,
     allow_fixture=False,
+    max_per_channel: int | None = None,
 ):
+    """max_per_channel bounds NEW sends per destination per call (reconciliation and
+    disqualified-message cleanup are not notifications and are never budget-limited).
+    Anything over the cap stays PENDING and is retried on the next call -- this prevents a
+    large backlog (e.g. a one-time candidate_queue reevaluation) from flooding a channel."""
     await store.recover_sending()
     sent = 0
     uncertain = 0
+    sent_per_channel: dict[str, int] = {}
     for job_id, destination, state, job in await store.pending_messages():
         if state == "PENDING" and disqualified(job)[0]:
             await store.clear_message(job_id, destination)
@@ -30,6 +36,12 @@ async def deliver_pending(
         ):
             continue
         if destination not in channels:
+            continue
+        if (
+            state == "PENDING"
+            and max_per_channel is not None
+            and sent_per_channel.get(destination, 0) >= max_per_channel
+        ):
             continue
         channel = channels[destination]
         marker = f"Gujigi job:{job_id}"
@@ -70,4 +82,5 @@ async def deliver_pending(
         else:
             await store.mark_sent(job_id, destination, message.id)
             sent += 1
+            sent_per_channel[destination] = sent_per_channel.get(destination, 0) + 1
     return sent, uncertain

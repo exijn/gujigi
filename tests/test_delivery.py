@@ -100,6 +100,35 @@ async def test_unapproved_source_never_reaches_discord(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_delivery_budget_caps_new_sends_per_channel_not_reconciliation(tmp_path):
+    """A large backlog drains gradually instead of flooding a channel in one run."""
+    store = Store(tmp_path / "budget.db")
+    await store.initialize()
+    for index in range(5):
+        job = Job(
+            company=f"Example{index}",
+            title="Backend Engineer",
+            url=f"https://careers.example.com/jobs/{index}",
+            source=f"codex-search:corporate:example{index}.com",
+            category=Category.BACKEND,
+            evidence_state=EvidenceState.SEARCH_EVIDENCE_ONLY,
+            original_verified=False,
+            verified_at=datetime.now(UTC),
+        )
+        await store.save(job)
+    channel = Channel()
+    sent, uncertain = await deliver_pending(store, {"BACKEND": channel}, max_per_channel=2)
+    assert (sent, uncertain) == (2, 0)
+    assert len(channel.messages) == 2
+    remaining, _ = await store.counts()
+    assert remaining == 5
+    # The rest stay PENDING and drain on a later call rather than being lost or duplicated.
+    sent_again, _ = await deliver_pending(store, {"BACKEND": channel}, max_per_channel=2)
+    assert sent_again == 2
+    assert len(channel.messages) == 4
+
+
+@pytest.mark.asyncio
 async def test_search_evidence_only_posting_reaches_discord_without_registered_source(tmp_path):
     """The discovery-to-delivery fix: an unregistered search-evidence source still delivers,
     unlike a fully-verified posting from the same kind of unapproved source."""

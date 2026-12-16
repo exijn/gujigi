@@ -32,6 +32,10 @@ from .worker_spool import submit, worker_health
 
 KST = ZoneInfo("Asia/Seoul")
 logger = logging.getLogger(__name__)
+# Caps new Discord notifications per channel per collection run, so a large backlog (e.g. a
+# one-time candidate_queue reevaluation) drains gradually over several runs instead of
+# flooding a channel at once. Favorite re-delivery and single-job calls stay uncapped.
+DELIVERY_BUDGET_PER_CHANNEL = 8
 DESTINATIONS = {
     "BACKEND": "\ubc31\uc5d4\ub4dc",
     "JUNIOR": "\uc8fc\ub2c8\uc5b4-\uac1c\ubc1c",
@@ -812,7 +816,11 @@ class GujigiBot(commands.Bot):
         destinations["FAVORITE"] = self.channels_by_name["\uc990\uaca8\ucc3e\uae30"]
         async with self.favorite_lock:
             summary.notified, _ = await deliver_pending(
-                self.store, destinations, self.favorite_callback, self.application_callback
+                self.store,
+                destinations,
+                self.favorite_callback,
+                self.application_callback,
+                max_per_channel=DELIVERY_BUDGET_PER_CHANNEL,
             )
         for job_id in summary.updated_ids:
             job = await self.store.job(job_id)
