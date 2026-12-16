@@ -68,8 +68,8 @@ class OwnerProfile:
             (
                 "backend development",
                 "performance investigation",
-                "Redis",
-                "GraphQL",
+                "Redis-related work",
+                "GraphQL API design",
                 "cross-functional team leadership",
                 "requirements coordination",
             ),

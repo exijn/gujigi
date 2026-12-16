@@ -202,8 +202,14 @@ def test_relevant_experience_matches_real_project_keywords():
     assert "Washer" in relevant_experience_for(
         "담당 업무: production incident investigation and user support for a live service."
     )
-    assert "GSMC" in relevant_experience_for("We use Redis heavily and GraphQL for the API.")
+    assert "GSMC" in relevant_experience_for(
+        "We need Redis-related work and GraphQL API design for a cross-functional team."
+    )
     assert relevant_experience_for("Marketing copywriting for social media campaigns.") == []
+    # A bare technology mention alone (no actual responsibility/experience match) must not
+    # claim project relevance -- that overclaims match strength; technology overlap should
+    # go through core_technology_overlap instead (see V2 independent review finding #2).
+    assert "GSMC" not in relevant_experience_for("We use Redis as our cache layer.")
 
 
 def test_grade_reaches_s_via_relevant_experience_without_exact_technology_overlap():
@@ -260,3 +266,14 @@ def test_delivery_priority_orders_by_grade_then_verified_urgency():
         url="https://example.com/jobs/6",
     )
     assert delivery_priority(unverified_urgent) == delivery_priority(verified_calm)
+
+
+def test_delivery_priority_uses_real_job_id_as_recency_tiebreaker():
+    """Independent review finding #3: the recency tiebreaker must come from an actual
+    job_id, not a hardcoded placeholder that only worked by accident via stable sort."""
+    from gujigi.policy import delivery_priority
+
+    same_grade_a = posting(recommendation_grade=Grade.A, url="https://example.com/jobs/10")
+    same_grade_b = posting(recommendation_grade=Grade.A, url="https://example.com/jobs/11")
+    assert delivery_priority(same_grade_a, job_id=5) < delivery_priority(same_grade_b, job_id=9)
+    assert delivery_priority(same_grade_a, job_id=9) > delivery_priority(same_grade_b, job_id=5)

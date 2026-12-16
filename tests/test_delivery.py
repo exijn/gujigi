@@ -390,3 +390,46 @@ async def test_delivery_prioritizes_high_grade_over_old_low_grade_backlog(tmp_pa
     assert sent == 1
     sent_embed = channel.messages[0].embeds[0]
     assert sent_embed.description == "**NewHighGrade**"
+
+
+@pytest.mark.asyncio
+async def test_reconciled_search_evidence_candidate_is_marked_delivered(tmp_path):
+    """Independent review finding #1: a candidate whose send actually succeeded despite a
+    transient HTTPException (so it got stuck UNCERTAIN) must still reach DELIVERED in
+    candidate_queue once reconciliation confirms the message exists, not stay stuck STORED."""
+    store = Store(tmp_path / "reconcile-candidate.db")
+    await store.initialize()
+    url = "https://careers.pilsang.example/jobs/77"
+    assert await store.queue_candidate(url, "Pilsang", "Backend Developer", "candidate:x") == (
+        "PENDING"
+    )
+    await store.mark_candidate_stored(url)
+    job = Job(
+        company="Pilsang",
+        title="Backend Developer",
+        url=url,
+        source="codex-search:corporate:careers.pilsang.example",
+        category=Category.BACKEND,
+        evidence_state=EvidenceState.SEARCH_EVIDENCE_ONLY,
+        original_verified=False,
+        verified_at=datetime.now(UTC),
+    )
+    job_id, _ = await store.save(job)
+    async with store.connect() as db:
+        await db.execute("UPDATE job_messages SET state='UNCERTAIN' WHERE job_id=?", (job_id,))
+        await db.commit()
+
+    class ReconcileChannel(Channel):
+        async def history(self, *, limit):
+            message = SimpleNamespace(
+                id=500,
+                author=self.guild.me,
+                embeds=[SimpleNamespace(footer=SimpleNamespace(text=f"Gujigi job:{job_id}"))],
+            )
+            yield message
+
+    channel = ReconcileChannel()
+    await deliver_pending(store, {"BACKEND": channel})
+    async with store.connect() as db:
+        rows = await db.execute_fetchall("SELECT status FROM candidate_queue WHERE url=?", (url,))
+    assert rows[0][0] == "DELIVERED"

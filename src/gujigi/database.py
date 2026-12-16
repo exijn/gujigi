@@ -764,7 +764,7 @@ class Store:
         ]
         uncertain = [row for row in parsed if row[2] == "UNCERTAIN"]
         pending = [row for row in parsed if row[2] != "UNCERTAIN"]
-        pending.sort(key=lambda row: delivery_priority(row[3]))
+        pending.sort(key=lambda row: delivery_priority(row[3], row[0]))
         return uncertain + pending
 
     async def mark_sending(self, job_id: int, destination: str) -> bool:

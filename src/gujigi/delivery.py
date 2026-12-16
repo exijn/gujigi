@@ -61,6 +61,10 @@ async def deliver_pending(
                 uncertain += 1
                 continue
             await store.mark_reconciled(job_id, destination, found.id)
+            if job.evidence_state == EvidenceState.SEARCH_EVIDENCE_ONLY:
+                # The send actually succeeded (just the confirmation was lost) -- the
+                # candidate reached Discord here, not only on a clean first-try send.
+                await store.mark_candidate_delivered(str(job.url))
             continue
         if not await store.mark_sending(job_id, destination):
             continue
