@@ -221,3 +221,42 @@ def test_grade_reaches_s_via_relevant_experience_without_exact_technology_overla
     assert assessment.relevant_experience  # GOMS/Washer keywords present
     assert not assessment.unresolved
     assert assessment.grade == Grade.S
+
+
+def test_delivery_priority_orders_by_grade_then_verified_urgency():
+    from datetime import date, timedelta
+
+    from gujigi.models import EvidenceState
+    from gujigi.policy import delivery_priority
+
+    s_grade = posting(recommendation_grade=Grade.S)
+    c_grade = posting(recommendation_grade=Grade.C, url="https://example.com/jobs/2")
+    assert delivery_priority(s_grade) < delivery_priority(c_grade)
+
+    urgent = posting(
+        recommendation_grade=Grade.A,
+        evidence_state=EvidenceState.VERIFIED_ORIGINAL,
+        deadline=date.today() + timedelta(days=1),
+        url="https://example.com/jobs/3",
+    )
+    not_urgent = posting(
+        recommendation_grade=Grade.A,
+        evidence_state=EvidenceState.VERIFIED_ORIGINAL,
+        deadline=date.today() + timedelta(days=30),
+        url="https://example.com/jobs/4",
+    )
+    assert delivery_priority(urgent) < delivery_priority(not_urgent)
+
+    # An unverified (search-evidence-only) deadline must not create misleading urgency.
+    unverified_urgent = posting(
+        recommendation_grade=Grade.A,
+        evidence_state=EvidenceState.SEARCH_EVIDENCE_ONLY,
+        deadline=date.today() + timedelta(days=1),
+        url="https://example.com/jobs/5",
+    )
+    verified_calm = posting(
+        recommendation_grade=Grade.A,
+        evidence_state=EvidenceState.VERIFIED_ORIGINAL,
+        url="https://example.com/jobs/6",
+    )
+    assert delivery_priority(unverified_urgent) == delivery_priority(verified_calm)

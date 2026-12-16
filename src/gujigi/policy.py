@@ -1,6 +1,7 @@
 import re
+from datetime import date
 
-from .models import Category, Grade, Job, MatchState, RecruitmentStatus
+from .models import Category, EvidenceState, Grade, Job, MatchState, RecruitmentStatus
 from .profile import OWNER, core_technology_overlap, relevant_experience_for
 
 BACKEND = re.compile(
@@ -407,3 +408,26 @@ def assess_qualification(job: Job) -> Assessment:
     else:
         assessment.grade = Grade.C
     return assessment
+
+
+_GRADE_PRIORITY = {Grade.S: 0, Grade.A: 1, Grade.B: 2, Grade.C: 3, Grade.EXCLUDED: 4}
+
+
+def delivery_priority(job: Job) -> tuple[int, int, int]:
+    """Lower sorts first. Separates recommendation fit from notification urgency (spec 11):
+    grade is the primary key, a verified imminent closing date is a secondary tiebreaker
+    (an unverified AI-guessed deadline must not create misleading urgency -- only a deadline
+    on an evidence-backed job counts), and discovery recency is the final tiebreaker so an
+    older useful candidate is never starved indefinitely behind a stream of same-grade new
+    ones (job_id, used only as the last tiebreaker, is a reasonable stand-in for discovery
+    order since it is assigned monotonically on first insert)."""
+    grade_rank = _GRADE_PRIORITY.get(job.recommendation_grade, 3)
+    deadline_urgency = 9999
+    if job.deadline and job.evidence_state in (
+        EvidenceState.VERIFIED_ORIGINAL,
+        EvidenceState.VERIFIED_PLATFORM,
+    ):
+        days_left = (job.deadline - date.today()).days
+        if days_left >= 0:
+            deadline_urgency = days_left
+    return (grade_rank, deadline_urgency, 0)

@@ -9,7 +9,7 @@ from gujigi.codex_worker import Candidate
 from gujigi.collection import collect_once
 from gujigi.database import Store
 from gujigi.delivery import deliver_pending
-from gujigi.models import Category, EvidenceState, Job, RecruitmentStatus
+from gujigi.models import Category, EvidenceState, Grade, Job, RecruitmentStatus
 
 
 class Channel:
@@ -352,3 +352,41 @@ async def test_candidate_lifecycle_reaches_delivered_only_after_real_send(tmp_pa
     sent, _ = await deliver_pending(store, {"BACKEND": channel})
     assert sent == 1
     assert await status() == "DELIVERED"
+
+
+@pytest.mark.asyncio
+async def test_delivery_prioritizes_high_grade_over_old_low_grade_backlog(tmp_path):
+    """Phase 7: the per-channel budget must drain high-grade postings first, not just the
+    oldest job_id first -- otherwise a large low-grade backlog starves new S/A postings."""
+    store = Store(tmp_path / "priority.db")
+    await store.initialize()
+    for index in range(5):
+        job = Job(
+            company=f"OldLowGrade{index}",
+            title="Backend Developer",
+            url=f"https://careers.example.com/old/{index}",
+            source=f"codex-search:corporate:old{index}.example.com",
+            category=Category.BACKEND,
+            evidence_state=EvidenceState.SEARCH_EVIDENCE_ONLY,
+            recommendation_grade=Grade.C,
+            original_verified=False,
+            verified_at=datetime.now(UTC),
+        )
+        await store.save(job)
+    newer_high_grade = Job(
+        company="NewHighGrade",
+        title="Backend Developer",
+        url="https://careers.example.com/new/1",
+        source="codex-search:corporate:new1.example.com",
+        category=Category.BACKEND,
+        evidence_state=EvidenceState.SEARCH_EVIDENCE_ONLY,
+        recommendation_grade=Grade.S,
+        original_verified=False,
+        verified_at=datetime.now(UTC),
+    )
+    await store.save(newer_high_grade)
+    channel = Channel()
+    sent, _ = await deliver_pending(store, {"BACKEND": channel}, max_per_channel=1)
+    assert sent == 1
+    sent_embed = channel.messages[0].embeds[0]
+    assert sent_embed.description == "**NewHighGrade**"

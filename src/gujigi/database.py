@@ -11,6 +11,7 @@ import aiosqlite
 
 from .geography import REGIONS
 from .models import EvidenceState, Job
+from .policy import delivery_priority
 from .schedule import KST
 
 STORABLE_EVIDENCE_STATES = {
@@ -747,16 +748,24 @@ class Store:
             return rows[0] if rows else None
 
     async def pending_messages(self):
+        """UNCERTAIN rows come first (reconciliation is not a new notification and must
+        never be delayed by priority ordering). PENDING rows are ordered by recommendation
+        priority (Phase 7) so the per-channel delivery budget drains high-grade, urgent
+        postings before an old low-grade backlog -- not simply by job_id/discovery order."""
         async with self.connect() as db:
             rows = await db.execute_fetchall(
                 """SELECT m.job_id,m.destination,m.state,j.data
                    FROM job_messages m JOIN jobs j ON j.id=m.job_id
                    WHERE m.state IN ('PENDING','UNCERTAIN') ORDER BY m.job_id"""
             )
-        return [
+        parsed = [
             (job_id, destination, state, Job.model_validate_json(data))
             for job_id, destination, state, data in rows
         ]
+        uncertain = [row for row in parsed if row[2] == "UNCERTAIN"]
+        pending = [row for row in parsed if row[2] != "UNCERTAIN"]
+        pending.sort(key=lambda row: delivery_priority(row[3]))
+        return uncertain + pending
 
     async def mark_sending(self, job_id: int, destination: str) -> bool:
         async with self.connect() as db:
