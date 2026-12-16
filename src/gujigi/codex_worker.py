@@ -34,19 +34,25 @@ class Candidate(BaseModel):
 # Advisory prompt budgets cannot enforce an exact internal web-search call count; only
 # web_search_events below is a measured (approximate) signal from the actual event stream.
 RESEARCH_MODES = {
+    # Timeouts were raised from their V1 values (90/240/420) after directly measuring real
+    # production Codex calls: each V2 query now combines a region phrase AND a role-group
+    # phrase (see discovery_plan.search_plan), so the model does meaningfully more search
+    # work per query than V1's single-topic queries did. ECONOMY's 2 combined queries timed
+    # out at the old 90s limit; NORMAL's 6 timed out at the old 240s limit. These new values
+    # are still experimental starting points, not independently re-measured to convergence.
     "ECONOMY": {
         "queries": 2,
         "search_budget_hint": 6,
         "candidate_target": 15,
         "max_candidates": 20,
-        "timeout": 90,
+        "timeout": 180,
     },
     "NORMAL": {
         "queries": 6,
         "search_budget_hint": 30,
         "candidate_target": 60,
         "max_candidates": 80,
-        "timeout": 240,
+        "timeout": 360,
     },
     "DEEP": {
         "queries": 12,
