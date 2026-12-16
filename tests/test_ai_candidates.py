@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from gujigi.ai_candidates import (
+    ReevaluationCollector,
     SearchEvidenceCollector,
     VerifiedCandidateCollector,
     board_identity,
@@ -358,6 +359,33 @@ async def test_weak_evidence_cannot_close_a_strongly_verified_job(tmp_path):
     saved = await store.job(1)
     assert saved.status == "OPEN"
     assert saved.evidence_state == EvidenceState.VERIFIED_ORIGINAL
+
+
+@pytest.mark.asyncio
+async def test_reevaluation_collector_sweeps_old_stuck_pending_candidates(tmp_path):
+    """Phase A.7.1: existing pending candidates are reevaluated under the new policy."""
+    store = Store(tmp_path / "reevaluate.db")
+    await store.initialize()
+    stuck_url = "https://postype.ninehire.site/job_posting/abcd1234"
+    assert (
+        await store.queue_candidate(
+            stuck_url, "포스타입", "[신입/경력] 백엔드 엔지니어", "corporate"
+        )
+        == "PENDING"
+    )
+    wanted_url = "https://www.wanted.co.kr/wd/99999"
+    assert await store.queue_candidate(wanted_url, "Example", "Backend", "corporate") == "PENDING"
+    rows = await store.pending_candidates(limit=10)
+    collector = ReevaluationCollector(rows, store)
+    summary = await collect_once(store, [collector])
+    assert summary.search_evidence_only == 1
+    assert summary.created == 1
+    jobs, _ = await store.counts()
+    assert jobs == 1
+    saved = await store.job(1)
+    assert saved.evidence_state == EvidenceState.SEARCH_EVIDENCE_ONLY
+    assert saved.company == "포스타입"
+    assert await store.candidate_pending_count() == 1  # the Wanted row stays pending, undelivered
 
 
 @pytest.mark.asyncio

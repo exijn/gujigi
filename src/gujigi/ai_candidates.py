@@ -233,52 +233,91 @@ class SearchEvidenceCollector:
         jobs: list[Job] = []
         now = datetime.now(UTC)
         for url, (candidate, source) in self.verified_collector.unverified_candidates.items():
-            host = (urlsplit(url).hostname or "").casefold()
-            if host in BLOCKED_PLATFORM_HOSTS:
-                continue
-            label = platform_label(url)
-            evidence = [
-                f"Codex 웹 검색 결과이며 원문 미검증 (SEARCH_EVIDENCE_ONLY). 플랫폼: {label}."
-            ]
-            if candidate.responsibilities:
-                evidence.append(candidate.responsibilities[:600])
-            try:
-                job = Job(
-                    company=candidate.company,
-                    title=candidate.title,
-                    url=url,
-                    source=f"codex-search:{label}",
-                    status="UNKNOWN",
-                    location=candidate.location,
-                    remote=candidate.remote,
-                    employment_type=candidate.employment_type,
-                    min_years=candidate.min_years_experience,
-                    education_text=candidate.education_requirement,
-                    technologies=[name[:60] for name in candidate.technologies],
-                    responsibilities=candidate.responsibilities,
-                    responsibilities_are_role_specific=False,
-                    evidence=evidence,
-                    verified_at=now,
-                    education_status=(
-                        FieldStatus.PRESENT
-                        if candidate.education_requirement
-                        else FieldStatus.UNPARSED
-                    ),
-                    career_status=(
-                        FieldStatus.PRESENT
-                        if candidate.min_years_experience is not None
-                        else FieldStatus.UNPARSED
-                    ),
-                    employment_status=(
-                        FieldStatus.PRESENT if candidate.employment_type else FieldStatus.UNPARSED
-                    ),
-                    original_verified=False,
-                    evidence_state=EvidenceState.SEARCH_EVIDENCE_ONLY,
-                )
-            except ValueError:
-                self.errors.append("invalid search-evidence candidate")
+            job = search_evidence_job(url, candidate, now)
+            if job is None:
                 continue
             jobs.append(job)
             if self.store is not None:
                 await self.store.set_candidate_status(url, "DELIVERED", "search evidence delivered")
+        return jobs
+
+
+def search_evidence_job(url: str, candidate: Candidate, discovered_at: datetime) -> Job | None:
+    """Build a SEARCH_EVIDENCE_ONLY Job from a Candidate; None if the host is blocked."""
+    host = (urlsplit(url).hostname or "").casefold()
+    if host in BLOCKED_PLATFORM_HOSTS:
+        return None
+    label = platform_label(url)
+    evidence = [f"Codex 웹 검색 결과이며 원문 미검증 (SEARCH_EVIDENCE_ONLY). 플랫폼: {label}."]
+    if candidate.responsibilities:
+        evidence.append(candidate.responsibilities[:600])
+    try:
+        return Job(
+            company=candidate.company,
+            title=candidate.title,
+            url=url,
+            source=f"codex-search:{label}",
+            status="UNKNOWN",
+            location=candidate.location,
+            remote=candidate.remote,
+            employment_type=candidate.employment_type,
+            min_years=candidate.min_years_experience,
+            education_text=candidate.education_requirement,
+            technologies=[name[:60] for name in candidate.technologies],
+            responsibilities=candidate.responsibilities,
+            responsibilities_are_role_specific=False,
+            evidence=evidence,
+            verified_at=discovered_at,
+            education_status=(
+                FieldStatus.PRESENT if candidate.education_requirement else FieldStatus.UNPARSED
+            ),
+            career_status=(
+                FieldStatus.PRESENT
+                if candidate.min_years_experience is not None
+                else FieldStatus.UNPARSED
+            ),
+            employment_status=(
+                FieldStatus.PRESENT if candidate.employment_type else FieldStatus.UNPARSED
+            ),
+            original_verified=False,
+            evidence_state=EvidenceState.SEARCH_EVIDENCE_ONLY,
+        )
+    except ValueError:
+        return None
+
+
+class ReevaluationCollector:
+    """One-time sweep of pre-existing candidate_queue PENDING rows under the new policy.
+
+    Fixes the specific backlog left behind by the old architecture: rows stuck as
+    "source policy unconfirmed" with no automatic path forward. Historical rows only ever
+    stored company/title/url, so the resulting Job necessarily has UNKNOWN qualification
+    dimensions beyond that -- nothing is fabricated for fields we never actually captured.
+    """
+
+    name = "codex_search_evidence_backfill"
+
+    def __init__(self, rows, store=None):
+        self.rows = rows  # (id, company, title, url, source_name, reason) from pending_candidates()
+        self.store = store
+        self.errors: list[str] = []
+
+    async def collect(self) -> list[Job]:
+        self.errors = []
+        jobs: list[Job] = []
+        now = datetime.now(UTC)
+        for _id, company, title, url, _source_name, _reason in self.rows:
+            try:
+                candidate = Candidate(company=company, title=title, url=url)
+            except ValueError:
+                self.errors.append("invalid backfill candidate")
+                continue
+            job = search_evidence_job(url, candidate, now)
+            if job is None:
+                continue
+            jobs.append(job)
+            if self.store is not None:
+                await self.store.set_candidate_status(
+                    url, "DELIVERED", "reevaluated under new policy"
+                )
         return jobs

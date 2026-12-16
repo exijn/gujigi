@@ -30,7 +30,10 @@ class FixtureCollector:
 
 async def run(argv=None):
     parser = argparse.ArgumentParser(description="Gujigi recruitment collection")
-    parser.add_argument("command", choices=["collect", "backfill", "bot", "backup", "preflight"])
+    parser.add_argument(
+        "command",
+        choices=["collect", "backfill", "bot", "backup", "preflight", "reevaluate-candidates"],
+    )
     parser.add_argument("--database", default=os.getenv("DATABASE_PATH", "data/gujigi.db"))
     parser.add_argument("--target")
     parser.add_argument("--fixture")
@@ -60,6 +63,15 @@ async def run(argv=None):
         await Store(args.database).backup(target)
         print(str(target))
         return target
+    if args.command == "reevaluate-candidates":
+        from .ai_candidates import ReevaluationCollector
+
+        store = Store(args.database)
+        await store.initialize()
+        rows = await store.pending_candidates(limit=2000)
+        summary = await collect_once(store, [ReevaluationCollector(rows, store)])
+        print(json.dumps(summary.__dict__, ensure_ascii=False))
+        return summary
     store = Store(args.database)
     await store.initialize()
     boards = {}
