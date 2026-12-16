@@ -238,3 +238,22 @@ async def test_application_callback_applies_selected_status_from_select_menu(tmp
             )  # Korean label, not raw enum
     finally:
         await bot.close()
+
+
+@pytest.mark.asyncio
+async def test_status_command_shows_manual_research_history(tmp_path):
+    store = Store(tmp_path / "status-manual.db")
+    await store.initialize()
+    await store.start_manual_research_run("abcdef0123456789", "NORMAL", 42)
+    await store.finish_manual_research_run("abcdef0123456789", "SUCCESS", "[]", 12.5, "")
+    bot = GujigiBot(store, {}, 42, 5)
+    bot.channels_by_name["봇-관리"] = SimpleNamespace(id=9)
+    subject = interaction(42, 9)
+    try:
+        await bot.status_command(subject)
+        _, options = subject.replies[0]
+        fields = {field.name: field.value for field in options["embed"].fields}
+        assert "abcdef01" in fields["수동 신규 검색 기록"]
+        assert "NORMAL" in fields["수동 신규 검색 기록"]
+    finally:
+        await bot.close()

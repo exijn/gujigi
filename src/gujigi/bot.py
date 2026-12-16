@@ -704,6 +704,17 @@ class GujigiBot(commands.Bot):
                 + (f" · {reason[:70]}" if reason else ""),
                 inline=False,
             )
+        manual_runs = await self.store.latest_manual_research_runs(3)
+        if manual_runs:
+            embed.add_field(
+                name="수동 신규 검색 기록",
+                value="\n".join(
+                    f"{run_id[:8]} · {mode} · {STATE_LABELS.get(state, state)} · "
+                    f"{duration:.1f}초" + (f" · {reason[:50]}" if reason else "")
+                    for run_id, mode, state, duration, reason, _started in manual_runs
+                )[:1024],
+                inline=False,
+            )
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
     async def collect_command(
