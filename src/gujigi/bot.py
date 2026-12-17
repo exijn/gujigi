@@ -611,7 +611,7 @@ class GujigiBot(commands.Bot):
                     await self.store.favorite(job_id, False)
                 else:
                     await self.store.favorite(job_id, True)
-                    sent, uncertain = await deliver_pending(
+                    sent, uncertain, _new_discovery = await deliver_pending(
                         self.store,
                         {"FAVORITE": self.channels_by_name["\uc990\uaca8\ucc3e\uae30"]},
                         self.favorite_callback,
@@ -902,7 +902,7 @@ class GujigiBot(commands.Bot):
         }
         destinations["FAVORITE"] = self.channels_by_name["\uc990\uaca8\ucc3e\uae30"]
         async with self.favorite_lock:
-            summary.notified, _ = await deliver_pending(
+            summary.notified, _, summary.notified_new_discovery = await deliver_pending(
                 self.store,
                 destinations,
                 self.favorite_callback,

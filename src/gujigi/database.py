@@ -752,16 +752,21 @@ class Store:
         """UNCERTAIN rows come first (reconciliation is not a new notification and must
         never be delayed by priority ordering). PENDING rows are ordered by recommendation
         priority (Phase 7) so the per-channel delivery budget drains high-grade, urgent
-        postings before an old low-grade backlog -- not simply by job_id/discovery order."""
+        postings before an old low-grade backlog -- not simply by job_id/discovery order.
+
+        Each row's 5th element is the job's raw discovered_at (UTC, as stored) -- Phase 9
+        (V2.1) uses it to report how many of today's actual Discord sends are genuinely
+        new discoveries versus an older backlog finally reaching the front of the
+        per-channel delivery budget (see delivery.deliver_pending)."""
         async with self.connect() as db:
             rows = await db.execute_fetchall(
-                """SELECT m.job_id,m.destination,m.state,j.data
+                """SELECT m.job_id,m.destination,m.state,j.data,j.discovered_at
                    FROM job_messages m JOIN jobs j ON j.id=m.job_id
                    WHERE m.state IN ('PENDING','UNCERTAIN') ORDER BY m.job_id"""
             )
         parsed = [
-            (job_id, destination, state, Job.model_validate_json(data))
-            for job_id, destination, state, data in rows
+            (job_id, destination, state, Job.model_validate_json(data), discovered_at)
+            for job_id, destination, state, data, discovered_at in rows
         ]
         uncertain = [row for row in parsed if row[2] == "UNCERTAIN"]
         pending = [row for row in parsed if row[2] != "UNCERTAIN"]

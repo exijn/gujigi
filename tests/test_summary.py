@@ -55,3 +55,19 @@ def test_summary_embed_reports_grade_distribution_and_search_evidence():
     assert fields["추천 등급 분포"] == "S 1건 · A 2건 · B 3건 · C 0건"
     assert "검색 결과 발송 4" in fields["Codex 웹 검색"]
     assert "웹 검색(근사치) 12회" in fields["Codex 웹 검색"]
+
+
+def test_summary_embed_distinguishes_new_discovery_from_backlog_sends():
+    """Phase 9 (V2.1): a large "신규 발송" count must not be read as "N new postings
+    found today" when most of it is an older backlog draining through the per-channel
+    delivery budget."""
+    summary = Summary(notified=41, notified_new_discovery=6)
+    embed = summary_embed_from_payload(summary_payload(summary, "2026-12-17", []))
+    fields = {field.name: field.value for field in embed.fields}
+    assert fields["발송 구성"] == "오늘 실제 신규 발견 6건 · 기존 백로그 발송 35건"
+
+
+def test_summary_embed_omits_send_composition_when_nothing_was_sent():
+    summary = Summary(notified=0, notified_new_discovery=0)
+    embed = summary_embed_from_payload(summary_payload(summary, "2026-12-17", []))
+    assert "발송 구성" not in {field.name for field in embed.fields}

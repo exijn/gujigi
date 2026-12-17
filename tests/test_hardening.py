@@ -454,7 +454,7 @@ async def test_uncertain_delivery_history_failure_keeps_record(tmp_path):
             raise OSError("temporary Discord outage")
             yield
 
-    assert await deliver_pending(store, {"BACKEND": Channel()}, allow_fixture=True) == (0, 1)
+    assert await deliver_pending(store, {"BACKEND": Channel()}, allow_fixture=True) == (0, 1, 0)
     assert (await store.pending_messages())[0][2] == "UNCERTAIN"
 
 

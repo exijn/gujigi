@@ -1,8 +1,25 @@
+from datetime import UTC, datetime
+
 import discord
 
 from .discord_ui import posting_embed, posting_view
 from .models import EvidenceState
 from .policy import disqualified
+from .schedule import KST
+
+
+def _discovered_today(discovered_at: str, today) -> bool:
+    """discovered_at is stored as SQLite CURRENT_TIMESTAMP, i.e. naive UTC text -- must be
+    converted to KST before comparing dates, or every send during the 00:00-09:00 KST
+    window (exactly when the 07:00 KST daily run happens) would be misclassified as
+    "yesterday" purely from the UTC/KST offset, not an actual backlog/new distinction."""
+    try:
+        return (
+            datetime.fromisoformat(discovered_at).replace(tzinfo=UTC).astimezone(KST).date()
+            == today
+        )
+    except ValueError:
+        return False
 
 
 async def deliver_pending(
@@ -17,12 +34,20 @@ async def deliver_pending(
     """max_per_channel bounds NEW sends per destination per call (reconciliation and
     disqualified-message cleanup are not notifications and are never budget-limited).
     Anything over the cap stays PENDING and is retried on the next call -- this prevents a
-    large backlog (e.g. a one-time candidate_queue reevaluation) from flooding a channel."""
+    large backlog (e.g. a one-time candidate_queue reevaluation) from flooding a channel.
+
+    Returns (sent, uncertain, sent_new_discovery): sent_new_discovery is how many of the
+    `sent` messages are for a job actually discovered today (KST) versus an older
+    backlog posting that simply reached the front of the per-channel delivery budget
+    today (Phase 9, V2.1) -- the daily Discord report distinguishes these explicitly so
+    "41 sent today" is never read as "41 new postings found today"."""
     await store.recover_sending()
+    today = datetime.now(KST).date()
     sent = 0
+    sent_new_discovery = 0
     uncertain = 0
     sent_per_channel: dict[str, int] = {}
-    for job_id, destination, state, job in await store.pending_messages():
+    for job_id, destination, state, job, discovered_at in await store.pending_messages():
         if state == "PENDING" and disqualified(job)[0]:
             await store.clear_message(job_id, destination)
             continue
@@ -89,5 +114,7 @@ async def deliver_pending(
                 # Only now has the candidate actually reached Discord, not merely been stored.
                 await store.mark_candidate_delivered(str(job.url))
             sent += 1
+            if _discovered_today(discovered_at, today):
+                sent_new_discovery += 1
             sent_per_channel[destination] = sent_per_channel.get(destination, 0) + 1
-    return sent, uncertain
+    return sent, uncertain, sent_new_discovery

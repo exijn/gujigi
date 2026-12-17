@@ -8,7 +8,7 @@ from gujigi.bot import GujigiBot
 from gujigi.codex_worker import Candidate
 from gujigi.collection import collect_once
 from gujigi.database import Store
-from gujigi.delivery import deliver_pending
+from gujigi.delivery import _discovered_today, deliver_pending
 from gujigi.models import Category, EvidenceState, Grade, Job, RecruitmentStatus
 
 
@@ -61,17 +61,17 @@ async def test_delivery_reconciles_after_recording_gap(tmp_path):
     )
     job_id, _ = await store.save(job)
     channel = Channel()
-    assert await deliver_pending(store, {"BACKEND": channel}, allow_fixture=True) == (1, 0)
+    assert await deliver_pending(store, {"BACKEND": channel}, allow_fixture=True) == (1, 0, 1)
     assert len(channel.messages) == 1
     channel.messages[0].author = SimpleNamespace(id=1)
-    assert await deliver_pending(store, {"BACKEND": channel}, allow_fixture=True) == (0, 0)
+    assert await deliver_pending(store, {"BACKEND": channel}, allow_fixture=True) == (0, 0, 0)
     async with store.connect() as db:
         await db.execute(
             "UPDATE job_messages SET state='SENDING',message_id=NULL WHERE job_id=?",
             (job_id,),
         )
         await db.commit()
-    assert await deliver_pending(store, {"BACKEND": channel}, allow_fixture=True) == (0, 0)
+    assert await deliver_pending(store, {"BACKEND": channel}, allow_fixture=True) == (0, 0, 0)
     assert len(channel.messages) == 1
     assert await store.sent_messages() == [(job_id, "BACKEND", "100")]
 
@@ -97,7 +97,7 @@ async def test_unapproved_source_never_reaches_discord(tmp_path):
     )
     await store.save(job)
     channel = Channel()
-    assert await deliver_pending(store, {"BACKEND": channel}) == (0, 0)
+    assert await deliver_pending(store, {"BACKEND": channel}) == (0, 0, 0)
     assert channel.messages == []
     assert not await store.set_source_enabled("ashby", True)
 
@@ -120,13 +120,15 @@ async def test_delivery_budget_caps_new_sends_per_channel_not_reconciliation(tmp
         )
         await store.save(job)
     channel = Channel()
-    sent, uncertain = await deliver_pending(store, {"BACKEND": channel}, max_per_channel=2)
-    assert (sent, uncertain) == (2, 0)
+    sent, uncertain, new_discovery = await deliver_pending(
+        store, {"BACKEND": channel}, max_per_channel=2
+    )
+    assert (sent, uncertain, new_discovery) == (2, 0, 2)
     assert len(channel.messages) == 2
     remaining, _ = await store.counts()
     assert remaining == 5
     # The rest stay PENDING and drain on a later call rather than being lost or duplicated.
-    sent_again, _ = await deliver_pending(store, {"BACKEND": channel}, max_per_channel=2)
+    sent_again, _, _ = await deliver_pending(store, {"BACKEND": channel}, max_per_channel=2)
     assert sent_again == 2
     assert len(channel.messages) == 4
 
@@ -149,7 +151,7 @@ async def test_search_evidence_only_posting_reaches_discord_without_registered_s
     )
     await store.save(job)
     channel = Channel()
-    assert await deliver_pending(store, {"BACKEND": channel}) == (1, 0)
+    assert await deliver_pending(store, {"BACKEND": channel}) == (1, 0, 1)
     assert len(channel.messages) == 1
 
 
@@ -172,7 +174,7 @@ async def test_pending_posting_with_mandatory_degree_is_still_sent_with_mismatch
     )
     job_id, _ = await store.save(job)
     channel = Channel()
-    assert await deliver_pending(store, {"BACKEND": channel}, allow_fixture=True) == (1, 0)
+    assert await deliver_pending(store, {"BACKEND": channel}, allow_fixture=True) == (1, 0, 1)
     assert len(channel.messages) == 1
     assert await store.job(job_id) == job
 
@@ -196,7 +198,7 @@ async def test_pending_posting_that_became_senior_only_is_not_sent(tmp_path):
     )
     job_id, _ = await store.save(job)
     channel = Channel()
-    assert await deliver_pending(store, {"BACKEND": channel}, allow_fixture=True) == (0, 0)
+    assert await deliver_pending(store, {"BACKEND": channel}, allow_fixture=True) == (0, 0, 0)
     assert channel.messages == []
     assert await store.job(job_id) == job
     assert await store.pending_messages() == []
@@ -218,7 +220,9 @@ async def test_favorite_removal_clears_pending_delivery_atomically(tmp_path):
     job_id, _ = await store.save(job)
     await store.favorite(job_id, True)
     assert await store.is_favorite(job_id)
-    assert (job_id, "FAVORITE", "PENDING", job) in await store.pending_messages()
+    assert any(
+        row[:4] == (job_id, "FAVORITE", "PENDING", job) for row in await store.pending_messages()
+    )
     await store.favorite(job_id, False)
     assert not await store.is_favorite(job_id)
     assert all(row[1] != "FAVORITE" for row in await store.pending_messages())
@@ -349,7 +353,7 @@ async def test_candidate_lifecycle_reaches_delivered_only_after_real_send(tmp_pa
 
     assert await status() == "STORED"
     channel = Channel()
-    sent, _ = await deliver_pending(store, {"BACKEND": channel})
+    sent, _, _ = await deliver_pending(store, {"BACKEND": channel})
     assert sent == 1
     assert await status() == "DELIVERED"
 
@@ -386,7 +390,7 @@ async def test_delivery_prioritizes_high_grade_over_old_low_grade_backlog(tmp_pa
     )
     await store.save(newer_high_grade)
     channel = Channel()
-    sent, _ = await deliver_pending(store, {"BACKEND": channel}, max_per_channel=1)
+    sent, _, _ = await deliver_pending(store, {"BACKEND": channel}, max_per_channel=1)
     assert sent == 1
     sent_embed = channel.messages[0].embeds[0]
     assert sent_embed.description == "**NewHighGrade**"
@@ -433,3 +437,59 @@ async def test_reconciled_search_evidence_candidate_is_marked_delivered(tmp_path
     async with store.connect() as db:
         rows = await db.execute_fetchall("SELECT status FROM candidate_queue WHERE url=?", (url,))
     assert rows[0][0] == "DELIVERED"
+
+
+@pytest.mark.asyncio
+async def test_sent_new_discovery_distinguishes_today_from_older_backlog(tmp_path):
+    """Phase 9 (V2.1): a large notified count can be almost entirely an older backlog
+    finally reaching the front of the per-channel budget -- deliver_pending must report
+    how many of today's sends are a job genuinely discovered today (KST)."""
+    store = Store(tmp_path / "new-vs-backlog.db")
+    await store.initialize()
+    backlog = Job(
+        company="OldBacklog",
+        title="Backend Engineer",
+        url="https://careers.example.com/backlog/1",
+        source="codex-search:corporate:backlog.example.com",
+        category=Category.BACKEND,
+        evidence_state=EvidenceState.SEARCH_EVIDENCE_ONLY,
+        original_verified=False,
+        verified_at=datetime.now(UTC),
+    )
+    fresh = Job(
+        company="FreshToday",
+        title="Backend Engineer",
+        url="https://careers.example.com/fresh/1",
+        source="codex-search:corporate:fresh.example.com",
+        category=Category.BACKEND,
+        evidence_state=EvidenceState.SEARCH_EVIDENCE_ONLY,
+        original_verified=False,
+        verified_at=datetime.now(UTC),
+    )
+    backlog_id, _ = await store.save(backlog)
+    await store.save(fresh)
+    async with store.connect() as db:
+        await db.execute(
+            "UPDATE jobs SET discovered_at=? WHERE id=?",
+            ("2026-01-01 00:00:00", backlog_id),
+        )
+        await db.commit()
+    channel = Channel()
+    sent, uncertain, new_discovery = await deliver_pending(store, {"BACKEND": channel})
+    assert (sent, uncertain) == (2, 0)
+    assert new_discovery == 1  # only "fresh" was actually discovered today
+
+
+def test_discovered_today_converts_utc_to_kst_before_comparing_dates():
+    """A job discovered at 23:30 KST on day N is stored as ~14:30 UTC the same day, but
+    one discovered at 00:30 KST on day N (right after the 07:00 KST daily run's own
+    window, or any late-night manual run) is stored as ~15:30 UTC on day N-1 -- comparing
+    raw UTC dates against a KST "today" would misclassify it as yesterday's backlog."""
+    from datetime import date
+
+    today_kst = date(2026, 12, 17)
+    # 2026-12-17 00:30 KST == 2026-12-16 15:30 UTC
+    assert _discovered_today("2026-12-16 15:30:00", today_kst) is True
+    # 2026-12-16 23:30 KST == 2026-12-16 14:30 UTC
+    assert _discovered_today("2026-12-16 14:30:00", today_kst) is False
+    assert _discovered_today("not-a-timestamp", today_kst) is False

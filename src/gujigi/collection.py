@@ -37,6 +37,11 @@ class Summary:
     pending: int = 0
     candidate_pending: int = 0
     notified: int = 0
+    # Phase 9 (V2.1): how many of `notified` are a job actually discovered today (KST),
+    # versus an older backlog posting that simply reached the front of the per-channel
+    # delivery budget today -- see delivery.deliver_pending. Never inferred after the
+    # fact; computed once, directly from each send's real discovered_at.
+    notified_new_discovery: int = 0
     duration_seconds: float = 0.0
     categories: dict[str, int] = field(default_factory=dict)
     rejection_reasons: dict[str, int] = field(default_factory=dict)

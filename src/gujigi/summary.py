@@ -100,6 +100,19 @@ def summary_embed(
         ("신규 발송", summary.notified),
     ):
         embed.add_field(name=name, value=f"{count}건", inline=True)
+    if summary.notified:
+        backlog = summary.notified - summary.notified_new_discovery
+        embed.add_field(
+            name="발송 구성",
+            # Phase 9 (V2.1): a large "신규 발송" count can be almost entirely an older
+            # backlog finally reaching the front of the per-channel delivery budget --
+            # say so explicitly instead of letting it read as "N new postings today".
+            value=(
+                f"오늘 실제 신규 발견 {summary.notified_new_discovery}건 · "
+                f"기존 백로그 발송 {backlog}건"
+            ),
+            inline=False,
+        )
     categories = "\n".join(
         f"{CATEGORY_LABELS[category]}: {summary.categories.get(category.value, 0)}건"
         for category in Category
