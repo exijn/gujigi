@@ -909,7 +909,11 @@ class GujigiBot(commands.Bot):
                 self.application_callback,
                 max_per_channel=DELIVERY_BUDGET_PER_CHANNEL,
             )
-        for job_id in summary.updated_ids:
+        from .models import STALE_EVIDENCE_DAYS
+
+        stale_ids = await self.store.stale_search_evidence_job_ids(STALE_EVIDENCE_DAYS)
+        refresh_ids = set(summary.updated_ids) | set(stale_ids)
+        for job_id in refresh_ids:
             job = await self.store.job(job_id)
             if job:
                 await self.update_posting_messages(job_id, job)

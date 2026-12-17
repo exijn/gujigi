@@ -258,6 +258,42 @@ def test_verified_mandatory_degree_paths_are_displayed_together():
     assert education.startswith("Bachelor’s or Master’s degree")
 
 
+def test_stale_search_evidence_shows_a_staleness_warning_not_a_silent_old_date():
+    """Phase 3 (V2.1): a SEARCH_EVIDENCE_ONLY job is never re-crawled, so an old
+    verified_at must be flagged, not presented as if it were current."""
+    from datetime import timedelta
+
+    fresh = Job(
+        company="Example",
+        title="Backend Engineer",
+        url="https://careers.example.com/jobs/1",
+        source="codex-search:corporate:careers.example.com",
+        evidence_state=EvidenceState.SEARCH_EVIDENCE_ONLY,
+        verified_at=datetime.now(UTC) - timedelta(days=1),
+    )
+    fresh_embed = posting_embed(fresh, 1)
+    fresh_field = next(field for field in fresh_embed.fields if field.name.startswith("출처"))
+    assert "재검토 필요" not in fresh_field.value
+
+    stale = fresh.model_copy(update={"verified_at": datetime.now(UTC) - timedelta(days=20)})
+    stale_embed = posting_embed(stale, 1)
+    stale_field = next(field for field in stale_embed.fields if field.name.startswith("출처"))
+    assert "재검토 필요" in stale_field.value
+    assert "20일 전 확인됨" in stale_field.value
+
+    # Original-board-verified postings are re-checked by the ATS collectors themselves,
+    # so the same old timestamp must not get the search-evidence staleness warning.
+    original = fresh.model_copy(
+        update={
+            "evidence_state": EvidenceState.VERIFIED_ORIGINAL,
+            "verified_at": datetime.now(UTC) - timedelta(days=20),
+        }
+    )
+    original_embed = posting_embed(original, 1)
+    original_field = next(field for field in original_embed.fields if field.name.startswith("출처"))
+    assert "재검토 필요" not in original_field.value
+
+
 def test_summary_embed_states_and_versioned_payload():
     summary = Summary(
         discovered=9,

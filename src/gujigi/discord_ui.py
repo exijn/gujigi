@@ -1,6 +1,7 @@
 """Compact Discord presentation for verified recruitment postings."""
 
 import re
+from datetime import UTC, datetime
 
 import discord
 
@@ -15,7 +16,14 @@ from .display import (
     korean_time,
     source_label,
 )
-from .models import ApplicationStatus, Category, EvidenceState, Job, RecruitmentStatus
+from .models import (
+    STALE_EVIDENCE_DAYS,
+    ApplicationStatus,
+    Category,
+    EvidenceState,
+    Job,
+    RecruitmentStatus,
+)
 
 COLORS = {
     Category.BACKEND: 0x43A047,
@@ -133,11 +141,18 @@ def posting_embed(job: Job, job_id: int) -> discord.Embed:
         "검색 시각" if evidence_state == EvidenceState.SEARCH_EVIDENCE_ONLY else "원문 확인"
     )
     verified = korean_time(job.verified_at) if job.verified_at else "확인 불가"
-    embed.add_field(
-        name=f"출처 · {verified_label}",
-        value=f"{source_label(job.source)} · {verified}",
-        inline=False,
-    )
+    value = f"{source_label(job.source)} · {verified}"
+    # SEARCH_EVIDENCE_ONLY postings are never re-crawled -- this timestamp only ever
+    # reflects the original Codex discovery, not whether the posting is still open. Past
+    # STALE_EVIDENCE_DAYS, say so explicitly instead of letting an old date look current.
+    if (
+        evidence_state == EvidenceState.SEARCH_EVIDENCE_ONLY
+        and job.verified_at
+        and (datetime.now(UTC) - job.verified_at).days >= STALE_EVIDENCE_DAYS
+    ):
+        age_days = (datetime.now(UTC) - job.verified_at).days
+        value += f"\n⚠️ {age_days}일 전 확인됨 · 최신 상태 미확인 (재검토 필요)"
+    embed.add_field(name=f"출처 · {verified_label}", value=value, inline=False)
     embed.set_footer(text=f"Gujigi job:{job_id}")
     return embed
 

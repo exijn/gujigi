@@ -51,6 +51,12 @@ EVIDENCE_STRENGTH = {
     EvidenceState.VERIFIED_PLATFORM: 3,
     EvidenceState.VERIFIED_ORIGINAL: 3,
 }
+# A SEARCH_EVIDENCE_ONLY job is never re-crawled (there is no approved-board API to poll,
+# and the app deliberately does not fetch arbitrary corporate/Saramin/JobKorea pages) -- so
+# its verified_at timestamp only ever reflects the moment Codex first found it, not whether
+# it is still actually open. Past this age it is surfaced to the owner as stale evidence
+# rather than silently presented as current (see discord_ui.posting_embed).
+STALE_EVIDENCE_DAYS = 14
 
 
 class MatchState(StrEnum):

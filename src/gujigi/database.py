@@ -3,7 +3,7 @@ import ipaddress
 import re
 import sqlite3
 from contextlib import asynccontextmanager
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -895,6 +895,23 @@ class Store:
             job = Job.model_validate_json(data)
             job.application_status = application_status
             return job
+
+    async def stale_search_evidence_job_ids(
+        self, threshold_days: int, limit: int = 20
+    ) -> list[int]:
+        """Already-delivered SEARCH_EVIDENCE_ONLY jobs whose evidence is older than
+        threshold_days -- used to refresh their Discord message with a staleness warning
+        (discord_ui.posting_embed), since nothing ever re-crawls these leads to confirm
+        they are still open."""
+        cutoff = (datetime.now(UTC) - timedelta(days=threshold_days)).isoformat()
+        async with self.connect() as db:
+            rows = await db.execute_fetchall(
+                "SELECT DISTINCT j.id FROM jobs j JOIN job_messages m ON m.job_id=j.id "
+                "WHERE j.evidence_state='SEARCH_EVIDENCE_ONLY' AND m.state='SENT' "
+                "AND j.verified_at<? ORDER BY j.verified_at ASC LIMIT ?",
+                (cutoff, limit),
+            )
+            return [row[0] for row in rows]
 
     async def favorite(self, job_id: int, enabled: bool):
         async with self.connect() as db:

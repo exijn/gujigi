@@ -367,6 +367,97 @@ async def test_search_evidence_never_downgrades_a_verified_original_job(tmp_path
 
 
 @pytest.mark.asyncio
+async def test_closed_verified_job_is_never_reopened_by_a_later_search_evidence_rediscovery(
+    tmp_path,
+):
+    """Phase 3 (V2.1): a posting a strong authoritative source already marked CLOSED must
+    stay closed (and not be re-recommended) even if Codex rediscovers the same URL later
+    via web search -- Codex never reports open/closed status, so a rediscovery always
+    looks like status=UNKNOWN, and weaker evidence must not resurrect a stronger record."""
+    store = Store(tmp_path / "closed-not-resurrected.db")
+    await store.initialize()
+    closed = Job(
+        company="Example",
+        title="Backend Engineer",
+        url="https://job-boards.greenhouse.io/example/jobs/91",
+        source="greenhouse:example",
+        category=Category.BACKEND,
+        status="CLOSED",
+        original_verified=True,
+        verified_at=datetime.now(UTC),
+    )
+    await store.save(closed)
+
+    candidates = [
+        Candidate(
+            company="Example",
+            title="Backend Engineer",
+            url="https://job-boards.greenhouse.io/example/jobs/91",
+        )
+    ]
+    evidence_collector = VerifiedCandidateCollector(candidates, [], store)
+    search_collector = SearchEvidenceCollector(evidence_collector, store)
+    summary = await collect_once(store, [evidence_collector, search_collector])
+    assert summary.created == 0
+    saved = await store.job(1)
+    assert saved.status == "CLOSED"
+    assert saved.evidence_state == EvidenceState.VERIFIED_ORIGINAL
+    sent, _ = await store.counts()
+    assert sent == 1  # still exactly the one original job, not a resurrected duplicate
+
+
+@pytest.mark.asyncio
+async def test_stale_search_evidence_job_ids_only_returns_old_sent_search_evidence_jobs(tmp_path):
+    """Store-level query backing the Discord staleness warning (discord_ui.posting_embed):
+    only SEARCH_EVIDENCE_ONLY jobs that were actually sent and are past the threshold."""
+    from datetime import timedelta
+
+    store = Store(tmp_path / "stale-evidence.db")
+    await store.initialize()
+    old_search_evidence = Job(
+        company="Old",
+        title="Backend Engineer",
+        url="https://careers.old.example/jobs/1",
+        source="codex-search:corporate:careers.old.example",
+        evidence_state=EvidenceState.SEARCH_EVIDENCE_ONLY,
+        verified_at=datetime.now(UTC) - timedelta(days=20),
+    )
+    fresh_search_evidence = Job(
+        company="Fresh",
+        title="Backend Engineer",
+        url="https://careers.fresh.example/jobs/1",
+        source="codex-search:corporate:careers.fresh.example",
+        evidence_state=EvidenceState.SEARCH_EVIDENCE_ONLY,
+        verified_at=datetime.now(UTC) - timedelta(days=1),
+    )
+    old_unsent = Job(
+        company="Unsent",
+        title="Backend Engineer",
+        url="https://careers.unsent.example/jobs/1",
+        source="codex-search:corporate:careers.unsent.example",
+        evidence_state=EvidenceState.SEARCH_EVIDENCE_ONLY,
+        verified_at=datetime.now(UTC) - timedelta(days=20),
+    )
+    old_original = Job(
+        company="Verified",
+        title="Backend Engineer",
+        url="https://job-boards.greenhouse.io/verified/jobs/1",
+        source="greenhouse:verified",
+        original_verified=True,
+        verified_at=datetime.now(UTC) - timedelta(days=20),
+    )
+    for job in (old_search_evidence, fresh_search_evidence, old_unsent, old_original):
+        await store.save(job)
+    old_id, fresh_id = 1, 2  # save() assigns IDs in insertion order for new URLs
+    async with store.connect() as db:
+        await db.execute(
+            "UPDATE job_messages SET state='SENT' WHERE job_id IN (?,?)", (old_id, fresh_id)
+        )
+        await db.commit()
+    assert await store.stale_search_evidence_job_ids(14) == [old_id]
+
+
+@pytest.mark.asyncio
 async def test_weak_evidence_cannot_close_a_strongly_verified_job(tmp_path):
     """Only equally-or-more-strongly-verified evidence may mark a posting CLOSED."""
     store = Store(tmp_path / "no-weak-close.db")
