@@ -154,6 +154,25 @@ def test_search_evidence_posting_shows_grade_and_mismatch():
     assert "검색 시각" in embed.fields[-1].name
 
 
+def test_personalization_note_appears_in_the_recommendation_reason_field():
+    """Phase 7 (V2.1): a bounded feedback-history note shows up alongside the existing
+    matched-technology/relevant-experience reasons, not as a separate unexplained field."""
+    job = Job(
+        company="Example",
+        title="Backend Developer",
+        url="https://example.com/jobs/1",
+        source="codex-search:corporate:example.com",
+        category=Category.BACKEND,
+        evidence_state=EvidenceState.SEARCH_EVIDENCE_ONLY,
+        personalization_note="Java 관련 공고에 즐겨찾기·지원 이력이 여러 건 있음",
+        verified_at=datetime(2026, 12, 10, 0, 0, tzinfo=UTC),
+    )
+    embed = posting_embed(job, 1)
+    reason_field = next(field for field in embed.fields if field.name == "추천 이유")
+    assert "개인화:" in reason_field.value
+    assert "Java" in reason_field.value
+
+
 def test_application_select_offers_all_states_and_embed_shows_status():
     """Phase 8: all 7 ApplicationStatus values are directly selectable, not just a
     NOT_APPLIED<->APPLIED<->NOT_INTERESTED cycle."""

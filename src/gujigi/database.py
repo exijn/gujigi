@@ -921,6 +921,31 @@ class Store:
             )
         return identities
 
+    async def feedback_technology_signals(self) -> list[tuple[list[str], str]]:
+        """(technologies, signal) for every job with an owner-given feedback signal --
+        feeds feedback.technology_feedback_counts. "positive" = favorited or applied/
+        interview/offer; "negative" = explicitly marked not interested. A job can only
+        ever be exactly one signal (favorited OR a terminal application status), so
+        there is no double-counting across the two queries below."""
+        async with self.connect() as db:
+            positive_rows = await db.execute_fetchall(
+                "SELECT DISTINCT j.data FROM jobs j LEFT JOIN favorites f ON f.job_id=j.id "
+                "WHERE f.job_id IS NOT NULL "
+                "OR j.application_status IN ('APPLIED','INTERVIEW','OFFER')"
+            )
+            negative_rows = await db.execute_fetchall(
+                "SELECT data FROM jobs WHERE application_status='NOT_INTERESTED'"
+            )
+        signals = []
+        for rows, signal in ((positive_rows, "positive"), (negative_rows, "negative")):
+            for (data,) in rows:
+                try:
+                    technologies = json.loads(data).get("technologies", [])
+                except ValueError:
+                    continue
+                signals.append((technologies, signal))
+        return signals
+
     async def stale_search_evidence_job_ids(
         self, threshold_days: int, limit: int = 20
     ) -> list[int]:

@@ -129,6 +129,12 @@ class Job(BaseModel):
     matched_technologies: list[str] = Field(default_factory=list)
     application_status: ApplicationStatus = ApplicationStatus.NOT_APPLIED
     application_feedback: str | None = None
+    # Phase 7 (V2.1): a bounded, explainable note derived from the owner's own
+    # favorites/application history (feedback.personalization_note) -- never a hidden
+    # score adjustment, never changes recommendation_grade. None when no technology on
+    # this posting has enough prior feedback signals to say anything (see
+    # feedback.MIN_FEEDBACK_SAMPLES).
+    personalization_note: str | None = None
 
     @model_validator(mode="after")
     def _default_evidence_state(self) -> "Job":

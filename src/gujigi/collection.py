@@ -7,6 +7,7 @@ from time import monotonic
 
 from .company_origin import employer_origin
 from .database import Store
+from .feedback import personalization_note, technology_feedback_counts
 from .geography import metric_region, posting_language
 from .models import EVIDENCE_STRENGTH, Category, EvidenceState, Job, RecruitmentStatus
 from .policy import (
@@ -68,6 +69,11 @@ async def collect_once(store: Store, collectors) -> Summary:
     # cross-platform rediscovery (the Tideflo Saramin/Zighang case) is caught too, not
     # just a rediscovery across separate days.
     known_identities = await store.open_job_identities()
+    # Phase 7 (V2.1): computed once per run from the owner's own favorites/application
+    # history -- see feedback.py for the conservative minimum-sample-size guard.
+    positive_feedback, negative_feedback = technology_feedback_counts(
+        await store.feedback_technology_signals()
+    )
     if not collectors:
         summary.failures = 1
         summary.collector_status["ordinary"] = "UNCONFIGURED"
@@ -226,6 +232,9 @@ async def collect_once(store: Store, collectors) -> Summary:
             duplicate_note = cross_platform_duplicate_note(job, known_identities)
             if duplicate_note:
                 job.unresolved = [*job.unresolved, duplicate_note]
+            job.personalization_note = personalization_note(
+                job.technologies, positive_feedback, negative_feedback
+            )
             summary.eligible += 1
             metrics["eligible"] = metrics.get("eligible", 0) + 1
             summary.region_eligible[region] = summary.region_eligible.get(region, 0) + 1

@@ -488,6 +488,102 @@ async def test_stale_search_evidence_job_ids_only_returns_old_sent_search_eviden
 
 
 @pytest.mark.asyncio
+async def test_feedback_technology_signals_separates_positive_and_negative(tmp_path):
+    """Store-level query backing Phase 7 personalization (feedback.py): favorited or
+    applied/interview/offer jobs are "positive", explicitly not-interested jobs are
+    "negative", and a job with no feedback at all contributes nothing."""
+    store = Store(tmp_path / "feedback-signals.db")
+    await store.initialize()
+    favorited = Job(
+        company="A",
+        title="Backend Engineer",
+        url="https://job-boards.greenhouse.io/a/jobs/1",
+        source="greenhouse:a",
+        original_verified=True,
+        verified_at=datetime.now(UTC),
+        technologies=["Java"],
+    )
+    applied = Job(
+        company="B",
+        title="Backend Engineer",
+        url="https://job-boards.greenhouse.io/b/jobs/1",
+        source="greenhouse:b",
+        original_verified=True,
+        verified_at=datetime.now(UTC),
+        technologies=["Kotlin"],
+    )
+    not_interested = Job(
+        company="C",
+        title="Backend Engineer",
+        url="https://job-boards.greenhouse.io/c/jobs/1",
+        source="greenhouse:c",
+        original_verified=True,
+        verified_at=datetime.now(UTC),
+        technologies=["Python"],
+    )
+    no_feedback = Job(
+        company="D",
+        title="Backend Engineer",
+        url="https://job-boards.greenhouse.io/d/jobs/1",
+        source="greenhouse:d",
+        original_verified=True,
+        verified_at=datetime.now(UTC),
+        technologies=["Go"],
+    )
+    for job in (favorited, applied, not_interested, no_feedback):
+        await store.save(job)
+    await store.favorite(1, True)
+    await store.set_application_status(2, "APPLIED")
+    await store.set_application_status(3, "NOT_INTERESTED")
+    signals = await store.feedback_technology_signals()
+    assert (["Java"], "positive") in signals
+    assert (["Kotlin"], "positive") in signals
+    assert (["Python"], "negative") in signals
+    assert not any(technologies == ["Go"] for technologies, _ in signals)
+
+
+@pytest.mark.asyncio
+async def test_personalization_note_reaches_the_saved_job_from_real_feedback_history(tmp_path):
+    """End-to-end: enough real favorite/application history for a technology makes
+    collect_once attach an explainable, bounded personalization note -- never changing
+    the grade itself."""
+    store = Store(tmp_path / "personalization-e2e.db")
+    await store.initialize()
+    for index in range(3):
+        liked = Job(
+            company=f"Liked{index}",
+            title="Backend Engineer",
+            url=f"https://job-boards.greenhouse.io/liked{index}/jobs/1",
+            source=f"greenhouse:liked{index}",
+            original_verified=True,
+            verified_at=datetime.now(UTC),
+            technologies=["Java"],
+        )
+        await store.save(liked)
+        await store.favorite(index + 1, True)
+
+    candidates = [
+        Candidate(
+            company="NewCo",
+            title="Backend Developer",
+            url="https://careers.newco.example/jobs/1",
+            technologies=["Java"],
+        )
+    ]
+    evidence_collector = VerifiedCandidateCollector(candidates, [], store)
+    search_collector = SearchEvidenceCollector(evidence_collector, store)
+    summary = await collect_once(store, [evidence_collector, search_collector])
+    assert summary.created == 1
+    new_job = await store.job(4)
+    assert new_job.personalization_note is not None
+    assert "Java" in new_job.personalization_note
+    # personalization_note is computed by collection.py entirely outside
+    # assess_qualification, which never reads it -- so it structurally cannot affect the
+    # grade. This just confirms the normal grading pipeline still ran end-to-end.
+    assert new_job.recommendation_grade != Grade.EXCLUDED
+
+
+@pytest.mark.asyncio
 async def test_weak_evidence_cannot_close_a_strongly_verified_job(tmp_path):
     """Only equally-or-more-strongly-verified evidence may mark a posting CLOSED."""
     store = Store(tmp_path / "no-weak-close.db")
