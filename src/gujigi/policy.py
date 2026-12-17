@@ -1,5 +1,6 @@
 import re
 from datetime import date
+from difflib import SequenceMatcher
 
 from .models import Category, EvidenceState, Grade, Job, MatchState, RecruitmentStatus
 from .profile import OWNER, core_technology_overlap, relevant_experience_for
@@ -303,6 +304,50 @@ def eligible(job: Job) -> tuple[bool, str]:
     """Deprecated alias kept for callers not yet migrated to disqualified()."""
     excluded, reason = disqualified(job)
     return not excluded, reason or "eligible"
+
+
+_TITLE_NOISE = re.compile(r"[()\[\]/·,\-]|신입|경력|채용|모집|공고")
+# Conservative on purpose: only an EXACT company-name match (after whitespace/case
+# normalization) with a highly similar title from a DIFFERENT source is flagged. Titles
+# across platforms often differ by a region name, department, or seniority suffix one
+# side omits -- see docs/v2.1-baseline-2026-12-17.md (Tideflo appeared as two separate
+# Discord messages, one via Saramin and one via Zighang, with no shared identifier). This
+# never auto-merges or suppresses either posting; it only adds an owner-facing note for
+# manual judgement, per the explicit instruction not to merge on title/company similarity
+# alone.
+CROSS_PLATFORM_TITLE_SIMILARITY = 0.8
+
+
+def _normalized_company(name: str) -> str:
+    return re.sub(r"\s+", "", name).casefold()
+
+
+def _normalized_title(title: str) -> str:
+    cleaned = _TITLE_NOISE.sub(" ", title)
+    return re.sub(r"\s+", " ", cleaned).strip().casefold()
+
+
+def cross_platform_duplicate_note(
+    job: Job, existing: list[tuple[int, str, str, str]]
+) -> str | None:
+    """An advisory-only signal that a different source may already carry the same
+    posting -- never a merge decision. `existing` is (job_id, company, title, source)."""
+    company_key = _normalized_company(job.company)
+    if not company_key:
+        return None
+    title_key = _normalized_title(job.title)
+    if not title_key:
+        return None
+    for other_id, other_company, other_title, other_source in existing:
+        if other_source == job.source or _normalized_company(other_company) != company_key:
+            continue
+        similarity = SequenceMatcher(None, title_key, _normalized_title(other_title)).ratio()
+        if similarity >= CROSS_PLATFORM_TITLE_SIMILARITY:
+            return (
+                f"다른 출처에서 유사한 공고가 이미 존재할 수 있음 (공고 #{other_id}, "
+                f"{other_source}) - 자동 병합하지 않음, 동일 공고인지 직접 확인 필요"
+            )
+    return None
 
 
 def _experience_match(job: Job) -> tuple[MatchState, str | None]:

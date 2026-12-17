@@ -277,3 +277,41 @@ def test_delivery_priority_uses_real_job_id_as_recency_tiebreaker():
     same_grade_b = posting(recommendation_grade=Grade.A, url="https://example.com/jobs/11")
     assert delivery_priority(same_grade_a, job_id=5) < delivery_priority(same_grade_b, job_id=9)
     assert delivery_priority(same_grade_a, job_id=9) > delivery_priority(same_grade_b, job_id=5)
+
+
+def test_cross_platform_duplicate_note_flags_same_company_similar_title_different_source():
+    """Phase 4 (V2.1): the real Tideflo case -- same company, near-identical title
+    (one side adds a region name), different platforms, no shared identifier."""
+    from gujigi.policy import cross_platform_duplicate_note
+
+    job = posting(
+        company="타이드플로",
+        title="JAVA/JSP 백엔드 개발자 (광주)",
+        source="codex-search:zighang",
+    )
+    existing = [(19, "타이드플로", "JAVA/JSP 백엔드 개발자", "codex-search:saramin")]
+    note = cross_platform_duplicate_note(job, existing)
+    assert note is not None
+    assert "#19" in note
+    assert "saramin" in note
+
+
+def test_cross_platform_duplicate_note_ignores_same_source_and_different_company():
+    from gujigi.policy import cross_platform_duplicate_note
+
+    job = posting(company="Example", title="Backend Engineer", source="codex-search:saramin")
+    same_source = [(1, "Example", "Backend Engineer", "codex-search:saramin")]
+    assert cross_platform_duplicate_note(job, same_source) is None
+
+    different_company = [(2, "Other Co", "Backend Engineer", "codex-search:zighang")]
+    assert cross_platform_duplicate_note(job, different_company) is None
+
+
+def test_cross_platform_duplicate_note_never_merges_unrelated_roles_at_the_same_company():
+    """Explicit instruction: do not flag merely because the company matches -- the title
+    must also be highly similar, not just share a company name across different roles."""
+    from gujigi.policy import cross_platform_duplicate_note
+
+    job = posting(company="Example", title="Backend Engineer", source="codex-search:saramin")
+    unrelated_role = [(3, "Example", "Marketing Manager", "codex-search:zighang")]
+    assert cross_platform_duplicate_note(job, unrelated_role) is None

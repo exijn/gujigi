@@ -240,6 +240,36 @@ async def test_search_evidence_collector_delivers_leftover_candidate(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_cross_platform_duplicate_note_attaches_without_merging_either_job(tmp_path):
+    """Phase 4 (V2.1): two SEARCH_EVIDENCE_ONLY candidates from different platforms, same
+    company, highly similar title -- both must still be stored and deliverable (no silent
+    merge/suppression); the second gets an advisory note pointing at the first."""
+    store = Store(tmp_path / "cross-platform-duplicate.db")
+    await store.initialize()
+    candidates = [
+        Candidate(
+            company="타이드플로",
+            title="JAVA/JSP 백엔드 개발자",
+            url="https://m.saramin.co.kr/job-search/view?rec_idx=1",
+        ),
+        Candidate(
+            company="타이드플로",
+            title="JAVA/JSP 백엔드 개발자 (광주)",
+            url="https://zighang.com/recruitment/aaaa-bbbb",
+        ),
+    ]
+    evidence_collector = VerifiedCandidateCollector(candidates, [], store)
+    search_collector = SearchEvidenceCollector(evidence_collector, store)
+    summary = await collect_once(store, [evidence_collector, search_collector])
+    assert summary.created == 2  # neither posting was merged away or suppressed
+    first = await store.job(1)
+    second = await store.job(2)
+    assert not any("자동 병합하지 않음" in note for note in first.unresolved)
+    assert any("자동 병합하지 않음" in note for note in second.unresolved)
+    assert any("#1" in note for note in second.unresolved)
+
+
+@pytest.mark.asyncio
 async def test_search_evidence_collector_grades_degree_mismatch_without_dropping_it(tmp_path):
     store = Store(tmp_path / "search-evidence-mismatch.db")
     await store.initialize()

@@ -9,7 +9,14 @@ from .company_origin import employer_origin
 from .database import Store
 from .geography import metric_region, posting_language
 from .models import EVIDENCE_STRENGTH, Category, EvidenceState, Job, RecruitmentStatus
-from .policy import assess_qualification, classify, disqualified, is_it_role, matches_keyword
+from .policy import (
+    assess_qualification,
+    classify,
+    cross_platform_duplicate_note,
+    disqualified,
+    is_it_role,
+    matches_keyword,
+)
 from .schedule import KST
 
 logger = logging.getLogger(__name__)
@@ -57,6 +64,10 @@ async def collect_once(store: Store, collectors) -> Summary:
     summary = Summary()
     started = monotonic()
     keywords = await store.keywords()
+    # Fetched once per run and extended as new jobs are saved below, so a same-run
+    # cross-platform rediscovery (the Tideflo Saramin/Zighang case) is caught too, not
+    # just a rediscovery across separate days.
+    known_identities = await store.open_job_identities()
     if not collectors:
         summary.failures = 1
         summary.collector_status["ordinary"] = "UNCONFIGURED"
@@ -212,6 +223,9 @@ async def collect_once(store: Store, collectors) -> Summary:
             job.unresolved = assessment.unresolved
             job.relevant_experience = assessment.relevant_experience
             job.matched_technologies = assessment.matched_technologies
+            duplicate_note = cross_platform_duplicate_note(job, known_identities)
+            if duplicate_note:
+                job.unresolved = [*job.unresolved, duplicate_note]
             summary.eligible += 1
             metrics["eligible"] = metrics.get("eligible", 0) + 1
             summary.region_eligible[region] = summary.region_eligible.get(region, 0) + 1
@@ -219,11 +233,12 @@ async def collect_once(store: Store, collectors) -> Summary:
                 summary.grade_counts.get(assessment.grade.value, 0) + 1
             )
             try:
-                _, created = await store.save(job)
+                saved_id, created = await store.save(job)
             except (OSError, ValueError, TypeError, sqlite3.Error):
                 summary.invalid += 1
                 await reject("save_failed", invalid=True)
                 continue
+            known_identities.append((saved_id, job.company, job.title, job.source))
             if job.evidence_state == EvidenceState.SEARCH_EVIDENCE_ONLY:
                 # Only now has a Job actually been persisted -- not merely constructed.
                 await store.mark_candidate_stored(str(job.url))
