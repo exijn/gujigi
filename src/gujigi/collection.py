@@ -95,14 +95,24 @@ async def collect_once(store: Store, collectors) -> Summary:
             metrics = summary.source_metrics.setdefault(source, {})
             metrics["discovered"] = metrics.get("discovered", 0) + 1
 
-            def reject(reason: str, *, invalid: bool = False, metrics=metrics):
+            async def reject(reason: str, *, invalid: bool = False, metrics=metrics, job=job):
                 key = "invalid" if invalid else "rejected"
                 metrics[key] = metrics.get(key, 0) + 1
                 summary.rejection_reasons[reason] = summary.rejection_reasons.get(reason, 0) + 1
+                # A SEARCH_EVIDENCE_ONLY candidate was already queued (candidate_queue row)
+                # by VerifiedCandidateCollector before this point. If it gets disqualified
+                # here, that row must be updated with the *real* reason and moved to
+                # REJECTED -- otherwise it stays stuck PENDING forever with the stale
+                # "source policy unconfirmed" placeholder and gets reprocessed every run.
+                if (
+                    isinstance(job, Job)
+                    and job.evidence_state == EvidenceState.SEARCH_EVIDENCE_ONLY
+                ):
+                    await store.set_candidate_status(str(job.url), "REJECTED", reason)
 
             if not isinstance(job, Job):
                 summary.invalid += 1
-                reject("invalid_record", invalid=True)
+                await reject("invalid_record", invalid=True)
                 continue
             storable_evidence = job.evidence_state in {
                 EvidenceState.VERIFIED_ORIGINAL,
@@ -111,7 +121,7 @@ async def collect_once(store: Store, collectors) -> Summary:
             }
             if not storable_evidence or job.verified_at is None:
                 summary.invalid += 1
-                reject("insufficient_evidence", invalid=True)
+                await reject("insufficient_evidence", invalid=True)
                 continue
             region = metric_region(job.location)
             if job.evidence_state == EvidenceState.SEARCH_EVIDENCE_ONLY:
@@ -130,7 +140,7 @@ async def collect_once(store: Store, collectors) -> Summary:
             summary.employer_origins[origin] = summary.employer_origins.get(origin, 0) + 1
             if await store.candidate_rejected(str(job.url)):
                 summary.rejected += 1
-                reject("owner_rejected_candidate")
+                await reject("owner_rejected_candidate")
                 continue
             if job.evidence_state in (
                 EvidenceState.VERIFIED_ORIGINAL,
@@ -159,7 +169,7 @@ async def collect_once(store: Store, collectors) -> Summary:
                         summary.duplicate += 1
                 else:
                     summary.rejected += 1
-                    reject("closed")
+                    await reject("closed")
                 continue
             existing_id = await store.find_job_id(job)
             previous = await store.job(existing_id) if existing_id is not None else None
@@ -179,7 +189,7 @@ async def collect_once(store: Store, collectors) -> Summary:
             excluded, exclusion_reason = disqualified(job)
             if excluded:
                 summary.rejected += 1
-                reject(exclusion_reason)
+                await reject(exclusion_reason)
                 continue
             if job.category is None:
                 job.category = classify(job.title, job.responsibilities or "")
@@ -194,7 +204,7 @@ async def collect_once(store: Store, collectors) -> Summary:
                         break
             if job.category == Category.OTHER and not is_it_role(job.title, " ".join(job.evidence)):
                 summary.rejected += 1
-                reject("non_it_role")
+                await reject("non_it_role")
                 continue
             assessment = assess_qualification(job)
             job.recommendation_grade = assessment.grade
@@ -212,7 +222,7 @@ async def collect_once(store: Store, collectors) -> Summary:
                 _, created = await store.save(job)
             except (OSError, ValueError, TypeError, sqlite3.Error):
                 summary.invalid += 1
-                reject("save_failed", invalid=True)
+                await reject("save_failed", invalid=True)
                 continue
             if job.evidence_state == EvidenceState.SEARCH_EVIDENCE_ONLY:
                 # Only now has a Job actually been persisted -- not merely constructed.

@@ -284,6 +284,37 @@ async def test_search_evidence_collector_never_delivers_wanted_leads(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_disqualified_search_evidence_candidate_is_marked_rejected_not_stuck_pending(
+    tmp_path,
+):
+    """Regression for a real production bug (docs/v2.1-baseline-2026-12-17.md): a
+    SEARCH_EVIDENCE_ONLY job built from a queued candidate that later fails the
+    non_it_role check must have its candidate_queue row updated to REJECTED with the
+    real reason -- not left stuck PENDING forever with the stale "source policy
+    unconfirmed" placeholder, which caused it to be reprocessed on every future run."""
+    store = Store(tmp_path / "stuck-pending.db")
+    await store.initialize()
+    candidates = [
+        Candidate(
+            company="TestCo",
+            title="Front-end Engineer",
+            url="https://careers.testco.example/jobs/9",
+        )
+    ]
+    evidence_collector = VerifiedCandidateCollector(candidates, [], store)
+    search_collector = SearchEvidenceCollector(evidence_collector, store)
+    summary = await collect_once(store, [evidence_collector, search_collector])
+    assert summary.created == 0
+    assert summary.rejection_reasons.get("non_it_role") == 1
+    jobs, _ = await store.counts()
+    assert jobs == 0
+    async with store.connect() as db:
+        rows = await db.execute_fetchall("SELECT status, reason FROM candidate_queue")
+    assert rows == [("REJECTED", "non_it_role")]
+    assert await store.candidate_pending_count() == 0
+
+
+@pytest.mark.asyncio
 async def test_search_evidence_collector_does_not_redeliver_owner_rejected_candidate(tmp_path):
     store = Store(tmp_path / "search-evidence-rejected.db")
     await store.initialize()
