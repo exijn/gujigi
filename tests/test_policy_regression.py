@@ -315,3 +315,47 @@ def test_cross_platform_duplicate_note_never_merges_unrelated_roles_at_the_same_
     job = posting(company="Example", title="Backend Engineer", source="codex-search:saramin")
     unrelated_role = [(3, "Example", "Marketing Manager", "codex-search:zighang")]
     assert cross_platform_duplicate_note(job, unrelated_role) is None
+
+
+def test_age_restricted_roles_are_excluded_regardless_of_technical_match():
+    """Phase 5 (V2.1): the owner is a high-school student -- a categorical safety
+    exclusion for youth-protection-restricted job categories, independent of exact age."""
+    excluded, reason = disqualified(posting(title="백엔드 개발자 (유흥주점 포스 시스템 운영)"))
+    assert excluded
+    assert reason == "age_restricted_role"
+    not_excluded, _ = disqualified(posting(title="Junior Backend Engineer"))
+    assert not not_excluded
+
+
+def test_availability_fit_is_independent_of_grade_and_only_flags_immediate_start_conflicts():
+    """Phase 6 (V2.1): availability is its own dimension -- it must never change the
+    grade, and most postings (which state no start date at all) stay UNKNOWN rather than
+    guessing."""
+    from gujigi.profile import OWNER
+
+    no_signal = assess_qualification(
+        posting(title="Junior Backend Engineer", technologies=["Java", "Spring"])
+    )
+    assert no_signal.availability_fit == MatchState.UNKNOWN
+
+    seasonal = assess_qualification(posting(title="겨울방학 백엔드 인턴", employment_type="인턴"))
+    assert seasonal.availability_fit == MatchState.MATCH
+
+    immediate = assess_qualification(
+        posting(
+            title="Junior Backend Engineer",
+            technologies=["Java", "Spring"],
+            responsibilities="즉시 입사 가능자 우대, 정규직 채용",
+        )
+    )
+    assert immediate.availability_fit == MatchState.MISMATCH
+    assert any("availability:" in note for note in immediate.mismatches)
+    # Grade is driven by technical/qualification fit only -- an availability conflict on
+    # an otherwise strong technical match must not silently downgrade it.
+    strong_match_without_availability_conflict = assess_qualification(
+        posting(title="Junior Backend Engineer", technologies=["Java", "Spring"])
+    )
+    assert immediate.grade == strong_match_without_availability_conflict.grade
+    assert OWNER.fulltime_available_from in next(
+        note for note in immediate.mismatches if note.startswith("availability:")
+    )

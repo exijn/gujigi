@@ -45,6 +45,18 @@ SENIOR = re.compile(
     r"\b(?:senior|staff|principal|lead|director|head of)\b|\uc2dc\ub2c8\uc5b4|\ucc45\uc784|\uc218\uc11d",
     re.IGNORECASE,
 )
+# The owner is a high-school student (profile.OWNER, graduating 2028-01); regardless of
+# exact age, Korean youth-protection law categorically restricts minors from certain job
+# categories. This never comes up for genuine IT postings, but it is cheap, honest
+# defense-in-depth against ever recommending something unsuitable -- not a judgement on
+# any specific posting the app has actually seen.
+AGE_RESTRICTED_ROLE = re.compile(
+    r"유흥주점|단란주점|노래방\s*도우미|"
+    r"유흥\s*접객|성인\s*(?:방송|용품|업소)|"
+    r"카지노\s*딜러|사행성|경마|경륜|"
+    r"복권\s*판매|성매매",
+    re.IGNORECASE,
+)
 QA_ENGINEER = re.compile(r"\b(?:qa|quality assurance|test automation) engineer\b", re.IGNORECASE)
 QA_DEVELOPMENT = re.compile(
     r"\b(?:build|develop|design|implement|maintain|scale)\b.{0,80}"
@@ -285,7 +297,8 @@ def business_type(description: str) -> str | None:
 
 
 def disqualified(job: Job) -> tuple[bool, str]:
-    """True exclusion only: closed, non-engineering, or confirmed senior-only roles.
+    """True exclusion only: closed, non-engineering, confirmed senior-only, or
+    age-restricted/unsuitable-for-a-minor roles.
 
     Everything else (degree, experience, employment type, internship conversion) is a
     graded qualification dimension via assess_qualification, not a silent reject -- the
@@ -293,6 +306,8 @@ def disqualified(job: Job) -> tuple[bool, str]:
     """
     if job.status == RecruitmentStatus.CLOSED:
         return True, "closed"
+    if AGE_RESTRICTED_ROLE.search(job.title) or AGE_RESTRICTED_ROLE.search(" ".join(job.evidence)):
+        return True, "age_restricted_role"
     if SENIOR.search(job.title) and job.entry_level is not True:
         return True, "senior-only role"
     if is_excluded_role(job.title):
@@ -390,15 +405,58 @@ def _employment_match(job: Job) -> tuple[MatchState, str | None]:
     return MatchState.MATCH, None
 
 
+# "\uc989\uc2dc \uc785\uc0ac/\uadfc\ubb34" (immediate start) is the only start-timing signal postings reliably
+# state in free text; there is no structured start-date field anywhere in this pipeline,
+# so most postings honestly stay UNKNOWN here rather than guessing a start date that was
+# never actually stated.
+IMMEDIATE_START = re.compile(
+    r"\uc989\uc2dc\s*(?:\uc785\uc0ac|\uadfc\ubb34|\ucc44\uc6a9)|immediate(?:ly)?\s*start|\basap\b",
+    re.IGNORECASE,
+)
+# Internships/seasonal roles are the one case the owner's profile already has a concrete,
+# dated availability window for (OWNER.winter_onsite_start/end) -- a weak positive signal,
+# not a guarantee this specific posting's dates line up.
+SEASONAL_OR_INTERN = re.compile(
+    r"\uc778\ud134|\ubc29\ud559|\uacc4\uc808\ud559\uae30", re.IGNORECASE
+)
+
+
+def _availability_match(job: Job) -> tuple[MatchState, str | None]:
+    """Phase 6 (V2.1): availability fit is kept independent of technical/qualification
+    fit -- it answers "can the owner actually start when this posting needs them", not
+    "is the owner qualified". Never downgrades the overall grade (see assess_qualification
+    -- grade is computed before this is folded in); it is surfaced as its own labelled
+    mismatch so the owner can judge timing for themself, consistent with every other
+    qualification dimension in this module."""
+    title_and_type = f"{job.title} {job.employment_type or ''}"
+    if SEASONAL_OR_INTERN.search(title_and_type):
+        return MatchState.MATCH, None
+    text = " ".join(
+        (job.title, job.employment_type or "", job.responsibilities or "", *job.evidence)
+    )
+    if IMMEDIATE_START.search(text):
+        fulltime_from = date.fromisoformat(f"{OWNER.fulltime_available_from}-01")
+        if date.today() < fulltime_from:
+            reason = (
+                "requires an immediate start, but the owner is only available full-time "
+                f"from {OWNER.fulltime_available_from}"
+            )
+            return MatchState.MISMATCH, reason
+    return MatchState.UNKNOWN, None
+
+
 class Assessment:
     __slots__ = (
+        "availability_fit",
         "education",
         "employment_type",
         "experience",
         "grade",
         "matched_technologies",
         "mismatches",
+        "qualification_fit",
         "relevant_experience",
+        "technical_fit",
         "unresolved",
     )
 
@@ -406,6 +464,17 @@ class Assessment:
         self.education = MatchState.UNKNOWN
         self.experience = MatchState.UNKNOWN
         self.employment_type = MatchState.UNKNOWN
+        # Phase 6 (V2.1): technical fit (does the role's domain/stack match the owner's
+        # skills), qualification fit (education/experience/employment_type rollup), and
+        # availability fit (can the owner actually start when this needs them) are kept
+        # as independent dimensions -- none of them is allowed to silently stand in for
+        # another. evidence reliability is Job.evidence_state (never duplicated here,
+        # since collection.py/policy.py must never derive qualification from how the
+        # posting was sourced); notification priority is policy.delivery_priority,
+        # computed separately again so a backlog-drain never masquerades as a fit signal.
+        self.technical_fit = MatchState.UNKNOWN
+        self.qualification_fit = MatchState.UNKNOWN
+        self.availability_fit = MatchState.UNKNOWN
         self.mismatches: list[str] = []
         self.unresolved: list[str] = []
         self.relevant_experience: list[str] = []
@@ -442,6 +511,13 @@ def assess_qualification(job: Job) -> Assessment:
     has_mismatch = bool(assessment.mismatches)
     has_unknown = bool(assessment.unresolved)
     strong_signal = bool(overlap) or bool(assessment.relevant_experience)
+    technical_signal = relevant_category or job.category == Category.PM or strong_signal
+    assessment.technical_fit = MatchState.MATCH if technical_signal else MatchState.MISMATCH
+    assessment.qualification_fit = (
+        MatchState.MISMATCH
+        if has_mismatch
+        else (MatchState.UNKNOWN if has_unknown else MatchState.MATCH)
+    )
     if has_mismatch:
         assessment.grade = (
             Grade.B if (relevant_category or job.category == Category.PM) else Grade.C
@@ -452,6 +528,12 @@ def assess_qualification(job: Job) -> Assessment:
         assessment.grade = Grade.A
     else:
         assessment.grade = Grade.C
+    # Computed after the grade so availability never influences technical/qualification
+    # fit or the resulting grade -- it is an independent dimension, surfaced to the owner
+    # as its own labelled mismatch so they can judge timing for themselves.
+    assessment.availability_fit, availability_reason = _availability_match(job)
+    if assessment.availability_fit == MatchState.MISMATCH and availability_reason:
+        assessment.mismatches.append(f"availability: {availability_reason}")
     return assessment
 
 
