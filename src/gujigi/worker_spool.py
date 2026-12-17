@@ -205,7 +205,7 @@ async def process_once(root: Path, auth_directory: Path) -> int:
             continue
         try:
             started = time.monotonic()
-            status, candidates, web_search_events = await discover(
+            status, candidates, web_search_events, diagnostic = await discover(
                 auth_directory,
                 expanded=request.expanded,
                 deep=request.deep,
@@ -215,14 +215,14 @@ async def process_once(root: Path, auth_directory: Path) -> int:
                 region_weights=request.region_weights,
                 avoid_platforms=request.avoid_platforms,
             )
-        except Exception:  # noqa: BLE001 - worker failure becomes a recorded result
-            status, candidates, web_search_events = "FAILED", [], 0
+        except Exception as exc:  # noqa: BLE001 - worker failure becomes a recorded result
+            status, candidates, web_search_events, diagnostic = "FAILED", [], 0, type(exc).__name__
         result = Result(
             id=request.id,
             status=status,
             candidates=candidates,
             duration_seconds=round(time.monotonic() - started, 2),
-            reason=status if status != "SUCCESS" else "",
+            reason=diagnostic or (status if status != "SUCCESS" else ""),
             web_search_events=web_search_events,
         )
         if path.exists():

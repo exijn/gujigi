@@ -66,10 +66,6 @@ MAX_CANDIDATES_CEILING = max(mode["max_candidates"] for mode in RESEARCH_MODES.v
 HARD_TIMEOUT_CEILING = 480
 
 
-class Discovery(BaseModel):
-    candidates: list[Candidate] = Field(max_length=MAX_CANDIDATES_CEILING)
-
-
 CANDIDATE_PROPERTIES = {
     "company": {"type": "string"},
     "title": {"type": "string"},
@@ -110,14 +106,62 @@ SCHEMA = {
 }
 
 
-async def bounded_output(process, limit: int = 512_000) -> bytes:
-    chunks = bytearray()
+async def bounded_output(process, buffer: bytearray, limit: int = 512_000) -> None:
+    """Accumulates into the caller-owned `buffer` (rather than returning a fresh bytes
+    object) so that if this coroutine is cancelled partway through (e.g. by an enclosing
+    asyncio.wait_for timeout), whatever was read before cancellation is still visible to
+    the caller -- the buffer object survives even though this coroutine's own local
+    state does not. This is what makes partial-output salvage possible on TIMEOUT."""
     while chunk := await process.stdout.read(65536):
-        if len(chunks) + len(chunk) > limit:
+        if len(buffer) + len(chunk) > limit:
             raise ValueError("Codex output exceeded limit")
-        chunks.extend(chunk)
+        buffer.extend(chunk)
     await process.wait()
-    return bytes(chunks)
+
+
+def _parse_candidates(output: bytes) -> tuple[list[Candidate], int, str]:
+    """Best-effort, line-by-line parse. A single unparseable line (a truncated final
+    line from a killed/timed-out process) or a single candidate that fails strict
+    validation must not discard every other valid line/candidate already received --
+    V1 defect: the whole batch was discarded on any single validation failure."""
+    web_search_events = 0
+    messages = []
+    skipped_lines = 0
+    for line in output.splitlines():
+        if not line.strip():
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            skipped_lines += 1
+            continue
+        if "web_search" in json.dumps(event).casefold():
+            web_search_events += 1
+        if (
+            event.get("type") == "item.completed"
+            and event.get("item", {}).get("type") == "agent_message"
+        ):
+            messages.append(event["item"].get("text", ""))
+    if not messages:
+        diagnostic = f"no complete agent message in output ({skipped_lines} unparseable line(s))"
+        return [], web_search_events, diagnostic
+    try:
+        raw_candidates = json.loads(messages[-1]).get("candidates", [])
+    except (ValueError, AttributeError) as exc:
+        return [], web_search_events, f"final message was not valid JSON: {type(exc).__name__}"
+    candidates: list[Candidate] = []
+    skipped_candidates = 0
+    for item in raw_candidates[:MAX_CANDIDATES_CEILING]:
+        try:
+            candidates.append(Candidate.model_validate(item))
+        except ValidationError:
+            skipped_candidates += 1
+    diagnostic = (
+        f"kept {len(candidates)}, skipped {skipped_candidates} invalid candidate(s)"
+        if skipped_candidates
+        else ""
+    )
+    return candidates, web_search_events, diagnostic
 
 
 async def stop_process(process, wait_timeout: float = 5) -> None:
@@ -165,10 +209,10 @@ async def discover(
     timeout = min(timeout or plan["timeout"], HARD_TIMEOUT_CEILING)
     auth_directory = auth_directory.resolve()
     if not auth_directory.is_dir() or not (auth_directory / "auth.json").is_file():
-        return "AUTH_REQUIRED", [], 0
+        return "AUTH_REQUIRED", [], 0, ""
     executable = shutil.which("codex")
     if executable is None:
-        return "WORKER_UNAVAILABLE", [], 0
+        return "WORKER_UNAVAILABLE", [], 0, ""
     with tempfile.TemporaryDirectory(prefix="gujigi-codex-") as directory:
         workspace = Path(directory)
         schema = workspace / "schema.json"
@@ -244,40 +288,53 @@ async def discover(
             cwd=workspace,
             env=environment,
             stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.PIPE,
         )
+        buffer = bytearray()
         try:
-            output = await asyncio.wait_for(bounded_output(process), timeout)
+            await asyncio.wait_for(bounded_output(process, buffer), timeout)
         except TimeoutError:
             await stop_process(process)
-            return "TIMEOUT", [], 0
+            # Salvage whatever complete, valid lines/candidates arrived before the
+            # timeout instead of discarding all of it (V1 defect: timeout always
+            # returned zero candidates even when most of the output had already
+            # arrived) -- bounded_output wrote directly into `buffer`, so it survived
+            # the cancellation above.
+            candidates, web_search_events, parse_diagnostic = _parse_candidates(bytes(buffer))
+            if candidates:
+                reason = (
+                    f"timed out after {timeout}s; salvaged {len(candidates)} candidate(s) "
+                    "from partial output received before the timeout"
+                )
+                return "SUCCESS", candidates[: plan["max_candidates"]], web_search_events, reason
+            reason = f"timed out after {timeout}s; " + (
+                parse_diagnostic or "no output received before the timeout"
+            )
+            return "TIMEOUT", [], web_search_events, reason
         except ValueError:
             await stop_process(process)
-            return "INVALID", [], 0
+            return "INVALID", [], 0, "codex output exceeded the size limit before completion"
+        output = bytes(buffer)
+        stderr_stream = getattr(process, "stderr", None)
+        stderr_tail = ""
+        if stderr_stream is not None:
+            try:
+                stderr_tail = (
+                    (await stderr_stream.read(4096)).decode("utf-8", errors="ignore").strip()[-500:]
+                )
+            except (OSError, ValueError):
+                pass
         if process.returncode != 0:
             lower = output.decode("utf-8", errors="ignore").casefold()
             if any(term in lower for term in ("usage limit", "rate limit", "quota exceeded")):
-                return "USAGE_LIMITED", [], 0
+                return "USAGE_LIMITED", [], 0, stderr_tail
             if any(
                 term in lower
                 for term in ("not logged in", "authentication required", "please log in")
             ):
-                return "AUTH_REQUIRED", [], 0
-            return "FAILED", [], 0
-        try:
-            events = [json.loads(line) for line in output.splitlines()]
-            messages = [
-                event["item"]["text"]
-                for event in events
-                if event.get("type") == "item.completed"
-                and event.get("item", {}).get("type") == "agent_message"
-            ]
-            parsed = Discovery.model_validate_json(messages[-1])
-        except (ValueError, KeyError, IndexError, ValidationError):
-            return "INVALID", [], 0
-        # Approximate, best-effort signal only: counts any event whose payload mentions
-        # a web_search call. Not a precise tool-call count (see RESEARCH_MODES docstring).
-        web_search_events = sum(
-            1 for event in events if "web_search" in json.dumps(event).casefold()
-        )
-        return "SUCCESS", parsed.candidates[: plan["max_candidates"]], web_search_events
+                return "AUTH_REQUIRED", [], 0, stderr_tail
+            return "FAILED", [], 0, stderr_tail or f"codex exited with code {process.returncode}"
+        candidates, web_search_events, diagnostic = _parse_candidates(output)
+        if not candidates and diagnostic:
+            return "INVALID", [], web_search_events, diagnostic
+        return "SUCCESS", candidates[: plan["max_candidates"]], web_search_events, diagnostic

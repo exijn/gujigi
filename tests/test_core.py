@@ -6,7 +6,7 @@ import pytest
 
 from gujigi.bot import GujigiBot, make_bot
 from gujigi.channels import CHANNELS, ChannelRef, category_name, resolve_channels
-from gujigi.codex_worker import Discovery, bounded_output, discover
+from gujigi.codex_worker import bounded_output, discover
 from gujigi.collection import collect_once
 from gujigi.collectors import AshbyCollector, GreenhouseCollector, LeverCollector
 from gujigi.database import Store
@@ -777,9 +777,8 @@ def test_production_startup_rejects_missing_recruitment_boards(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_codex_worker_is_unavailable_without_dedicated_auth(tmp_path):
-    status, candidates, web_search_events = await discover(tmp_path)
-    assert (status, candidates, web_search_events) == ("AUTH_REQUIRED", [], 0)
-    assert Discovery.model_validate({"candidates": []}).candidates == []
+    status, candidates, web_search_events, diagnostic = await discover(tmp_path)
+    assert (status, candidates, web_search_events, diagnostic) == ("AUTH_REQUIRED", [], 0, "")
 
 
 @pytest.mark.asyncio
@@ -794,5 +793,6 @@ async def test_codex_output_limit():
     async def wait():
         return 0
 
+    buffer = bytearray()
     with pytest.raises(ValueError, match="exceeded"):
-        await bounded_output(SimpleNamespace(stdout=stream, wait=wait), limit=10)
+        await bounded_output(SimpleNamespace(stdout=stream, wait=wait), buffer, limit=10)

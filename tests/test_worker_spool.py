@@ -93,8 +93,9 @@ async def test_codex_structured_result_and_secret_isolation(monkeypatch, tmp_pat
         return SimpleNamespace(stdout=stream, wait=wait, returncode=0)
 
     monkeypatch.setattr("gujigi.codex_worker.asyncio.create_subprocess_exec", start)
-    status, candidates, web_search_events = await discover(auth)
+    status, candidates, web_search_events, diagnostic = await discover(auth)
     assert status == "SUCCESS"
+    assert diagnostic == ""
     assert len(candidates) == 1
     assert web_search_events >= 0
     assert captured["env"]["CODEX_HOME"] == str(auth.resolve())
@@ -129,11 +130,145 @@ async def test_codex_timeout_terminates_subprocess(monkeypatch, tmp_path):
         return Process()
 
     monkeypatch.setattr("gujigi.codex_worker.asyncio.create_subprocess_exec", start)
-    status, candidates, web_search_events = await discover(auth, timeout=0.01)
+    status, candidates, web_search_events, diagnostic = await discover(auth, timeout=0.01)
     assert status == "TIMEOUT"
     assert candidates == []
     assert web_search_events == 0
     assert stopped.is_set()
+    assert "timed out" in diagnostic
+
+
+@pytest.mark.asyncio
+async def test_codex_timeout_salvages_candidates_already_received(monkeypatch, tmp_path):
+    """V1 defect fixed in Phase 8 (V2.1): a timeout used to always discard every
+    candidate, even ones from output that had fully arrived before the deadline."""
+    auth = tmp_path / "dedicated-auth"
+    auth.mkdir()
+    (auth / "auth.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr("gujigi.codex_worker.shutil.which", lambda _: "codex")
+    stopped = asyncio.Event()
+    event = {
+        "type": "item.completed",
+        "item": {
+            "type": "agent_message",
+            "text": json.dumps(
+                {
+                    "candidates": [
+                        {
+                            "company": "Example",
+                            "title": "Backend Engineer",
+                            "url": "https://job-boards.greenhouse.io/example/jobs/1",
+                        }
+                    ]
+                }
+            ),
+        },
+    }
+
+    class Process:
+        stdout = asyncio.StreamReader()
+        returncode = None
+
+        async def wait(self):
+            await stopped.wait()
+            self.returncode = -9
+
+        def kill(self):
+            stopped.set()
+
+    process = Process()
+    process.stdout.feed_data((json.dumps(event) + "\n").encode())
+    # Deliberately never feeds EOF -- the process is still "running" when the deadline
+    # hits, exactly like a real Codex call that produced a full result but never exited.
+
+    async def start(*args, **kwargs):
+        return process
+
+    monkeypatch.setattr("gujigi.codex_worker.asyncio.create_subprocess_exec", start)
+    status, candidates, _web_search_events, diagnostic = await discover(auth, timeout=0.05)
+    assert status == "SUCCESS"
+    assert len(candidates) == 1
+    assert candidates[0].company == "Example"
+    assert "salvaged" in diagnostic
+    assert stopped.is_set()
+
+
+@pytest.mark.asyncio
+async def test_codex_captures_stderr_tail_on_failure(monkeypatch, tmp_path):
+    """Phase 8 (V2.1): stderr used to be discarded entirely (stderr=DEVNULL), which is
+    exactly what hid the critical structured-output schema bug from production logs."""
+    auth = tmp_path / "dedicated-auth"
+    auth.mkdir()
+    (auth / "auth.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr("gujigi.codex_worker.shutil.which", lambda _: "codex")
+
+    async def start(*args, **kwargs):
+        assert kwargs["stderr"] == asyncio.subprocess.PIPE
+        stdout = asyncio.StreamReader()
+        stdout.feed_eof()
+        stderr = asyncio.StreamReader()
+        stderr.feed_data(b"Error: invalid_json_schema: 'required' must list every property\n")
+        stderr.feed_eof()
+
+        async def wait():
+            return 1
+
+        return SimpleNamespace(stdout=stdout, stderr=stderr, wait=wait, returncode=1)
+
+    monkeypatch.setattr("gujigi.codex_worker.asyncio.create_subprocess_exec", start)
+    status, candidates, _web_search_events, diagnostic = await discover(auth)
+    assert status == "FAILED"
+    assert candidates == []
+    assert "invalid_json_schema" in diagnostic
+
+
+@pytest.mark.asyncio
+async def test_codex_preserves_valid_candidates_despite_one_invalid_candidate(
+    monkeypatch, tmp_path
+):
+    """Phase 8 (V2.1): one candidate failing strict validation (e.g. a malformed URL)
+    must not discard every other valid candidate in the same batch."""
+    auth = tmp_path / "dedicated-auth"
+    auth.mkdir()
+    (auth / "auth.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr("gujigi.codex_worker.shutil.which", lambda _: "codex")
+    event = {
+        "type": "item.completed",
+        "item": {
+            "type": "agent_message",
+            "text": json.dumps(
+                {
+                    "candidates": [
+                        {"company": "Valid Co", "title": "Backend Engineer", "url": "not-a-url"},
+                        {
+                            "company": "Good Co",
+                            "title": "Backend Engineer",
+                            "url": "https://job-boards.greenhouse.io/good/jobs/1",
+                        },
+                    ]
+                }
+            ),
+        },
+    }
+
+    async def start(*args, **kwargs):
+        stdout = asyncio.StreamReader()
+        stdout.feed_data((json.dumps(event) + "\n").encode())
+        stdout.feed_eof()
+        stderr = asyncio.StreamReader()
+        stderr.feed_eof()
+
+        async def wait():
+            return 0
+
+        return SimpleNamespace(stdout=stdout, stderr=stderr, wait=wait, returncode=0)
+
+    monkeypatch.setattr("gujigi.codex_worker.asyncio.create_subprocess_exec", start)
+    status, candidates, _web_search_events, diagnostic = await discover(auth)
+    assert status == "SUCCESS"
+    assert len(candidates) == 1
+    assert candidates[0].company == "Good Co"
+    assert "skipped 1 invalid candidate" in diagnostic
 
 
 @pytest.mark.asyncio
@@ -230,7 +365,7 @@ async def test_process_once_preserves_large_valid_batch_instead_of_discarding_it
     ]
 
     async def fake_discover(*_args, **_kwargs):
-        return "SUCCESS", many_candidates, 3
+        return "SUCCESS", many_candidates, 3, ""
 
     monkeypatch.setattr("gujigi.worker_spool.discover", fake_discover)
     root = tmp_path / "spool"
