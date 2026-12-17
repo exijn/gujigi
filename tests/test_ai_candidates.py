@@ -982,11 +982,13 @@ async def test_fresh_research_never_replays_todays_automatic_cache(tmp_path):
             await bot.fresh_research(summary, [], mode="NORMAL", requested_by=99)
         finally:
             await bot.close()
-    assert submitted_modes == ["NORMAL"]  # genuinely invoked Codex again, not a cache hit
+    # Genuinely invoked Codex again (not a cache hit) -- NORMAL ran a second, adaptive
+    # stage because the fake result was 100% concentrated on one platform/company.
+    assert submitted_modes == ["NORMAL", "NORMAL"]
     assert summary.collector_status["codex_manual"] == "SUCCESS"
-    assert summary.ai_discovered_candidates == 1
+    assert summary.ai_discovered_candidates == 2
     jobs, _ = await store.counts()
-    assert jobs == 1
+    assert jobs == 1  # the second stage's identical URL dedupes against the first
     saved = await store.job(1)
     assert saved.company == "FreshCo"  # the fresh result, not the cached CachedCo
     # Today's automatic cache is untouched by the manual run.
@@ -997,3 +999,137 @@ async def test_fresh_research_never_replays_todays_automatic_cache(tmp_path):
     assert len(runs) == 1
     assert runs[0][1] == "NORMAL"
     assert runs[0][2] == "SUCCESS"
+
+
+def test_platform_concentration_pure_function():
+    from gujigi.bot import _platform_concentration
+
+    assert _platform_concentration([]) == (None, 0.0)
+    one_platform = [
+        Candidate(
+            company="A", title="Backend", url="https://www.saramin.co.kr/job-search/view?rec_idx=1"
+        ),
+        Candidate(
+            company="B", title="Backend", url="https://www.saramin.co.kr/job-search/view?rec_idx=2"
+        ),
+    ]
+    assert _platform_concentration(one_platform) == ("saramin", 1.0)
+    mixed = [
+        Candidate(
+            company="A", title="Backend", url="https://www.saramin.co.kr/job-search/view?rec_idx=3"
+        ),
+        Candidate(company="B", title="Backend", url="https://www.jobkorea.co.kr/Recruit/GI_Read/1"),
+        Candidate(company="C", title="Backend", url="https://www.jobkorea.co.kr/Recruit/GI_Read/2"),
+    ]
+    label, share = _platform_concentration(mixed)
+    assert label == "jobkorea"
+    assert share == pytest.approx(2 / 3)
+
+
+@pytest.mark.asyncio
+async def test_economy_mode_never_runs_a_follow_up_stage(tmp_path):
+    """ECONOMY's budget is too small to justify a second Codex call -- even a
+    100%-concentrated result must not trigger a follow-up stage."""
+    store = Store(tmp_path / "economy-single-stage.db")
+    await store.initialize()
+    calls = []
+
+    async def fake_submit(
+        _spool, *, mode, keywords, exclude_companies, avoid_platforms, timeout, **_kwargs
+    ):
+        calls.append({"avoid_platforms": list(avoid_platforms)})
+        return SimpleNamespace(
+            status="SUCCESS",
+            candidates=[
+                Candidate(
+                    company="A",
+                    title="Backend",
+                    url="https://www.saramin.co.kr/job-search/view?rec_idx=1",
+                )
+            ],
+            reason="",
+            web_search_events=1,
+        )
+
+    import unittest.mock
+
+    with unittest.mock.patch.multiple(
+        "gujigi.bot", submit=fake_submit, worker_health=lambda _spool: "READY"
+    ):
+        bot = GujigiBot(store, {}, 42, None, codex_spool=tmp_path)
+        try:
+            summary = Summary()
+            await bot.fresh_research(summary, [], mode="ECONOMY", requested_by=99)
+        finally:
+            await bot.close()
+    assert len(calls) == 1
+    assert "wanted" in calls[0]["avoid_platforms"]  # Phase 1: always avoided, every mode
+
+
+@pytest.mark.asyncio
+async def test_normal_mode_follow_up_stage_avoids_the_dominant_platform(tmp_path):
+    """NORMAL gets one follow-up stage when the first stage was heavily concentrated on
+    one platform -- the follow-up must explicitly ask Codex to avoid that platform."""
+    store = Store(tmp_path / "normal-follow-up.db")
+    await store.initialize()
+    calls = []
+
+    async def fake_submit(
+        _spool, *, mode, keywords, exclude_companies, avoid_platforms, timeout, **_kwargs
+    ):
+        calls.append({"avoid_platforms": list(avoid_platforms)})
+        return SimpleNamespace(
+            status="SUCCESS",
+            candidates=[
+                Candidate(
+                    company=f"Saramin{len(calls)}",
+                    title="Backend",
+                    url=f"https://www.saramin.co.kr/job-search/view?rec_idx={len(calls)}",
+                )
+            ],
+            reason="",
+            web_search_events=1,
+        )
+
+    import unittest.mock
+
+    with unittest.mock.patch.multiple(
+        "gujigi.bot", submit=fake_submit, worker_health=lambda _spool: "READY"
+    ):
+        bot = GujigiBot(store, {}, 42, None, codex_spool=tmp_path)
+        try:
+            summary = Summary()
+            await bot.fresh_research(summary, [], mode="NORMAL", requested_by=99)
+        finally:
+            await bot.close()
+    assert len(calls) == 2
+    assert "wanted" in calls[0]["avoid_platforms"]
+    assert "saramin" in calls[1]["avoid_platforms"]  # follow-up reacts to stage 1's result
+
+
+@pytest.mark.asyncio
+async def test_follow_up_stage_stops_immediately_on_an_empty_result(tmp_path):
+    """Diminishing returns: a stage that found nothing gives the loop nothing to react
+    to, so a DEEP run must not burn its remaining budget on blind repeat calls."""
+    store = Store(tmp_path / "deep-empty-stage.db")
+    await store.initialize()
+    calls = []
+
+    async def fake_submit(
+        _spool, *, mode, keywords, exclude_companies, avoid_platforms, timeout, **_kwargs
+    ):
+        calls.append(mode)
+        return SimpleNamespace(status="SUCCESS", candidates=[], reason="", web_search_events=0)
+
+    import unittest.mock
+
+    with unittest.mock.patch.multiple(
+        "gujigi.bot", submit=fake_submit, worker_health=lambda _spool: "READY"
+    ):
+        bot = GujigiBot(store, {}, 42, None, codex_spool=tmp_path)
+        try:
+            summary = Summary()
+            await bot.fresh_research(summary, [], mode="DEEP", requested_by=99)
+        finally:
+            await bot.close()
+    assert calls == ["DEEP"]

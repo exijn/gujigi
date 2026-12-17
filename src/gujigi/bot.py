@@ -16,6 +16,7 @@ from .ai_candidates import (
     VerifiedCandidateCollector,
     board_identity,
     candidate_url,
+    platform_label,
 )
 from .channels import ChannelRef, resolve_channels
 from .collection import collect_once
@@ -44,6 +45,38 @@ DESTINATIONS = {
     "PM": "pm-\uae30\ud68d",
     "OTHER": "\uae30\ud0c0-\uac1c\ubc1c",
 }
+
+
+# How many Codex stages a single research run may use, per mode. ECONOMY never gets a
+# follow-up stage (its budget is too small to justify the extra wall-clock cost); NORMAL
+# gets one follow-up at most; DEEP gets up to two. A follow-up only actually happens when
+# the previous stage's own candidates are heavily concentrated on one platform (see
+# _platform_concentration) -- an empty or well-diversified stage stops immediately.
+RESEARCH_STAGE_LIMITS = {"ECONOMY": 1, "NORMAL": 2, "DEEP": 3}
+# A stage counts as "concentrated" (worth a follow-up that avoids the dominant platform)
+# when one platform accounts for at least this share of that stage's own candidates.
+STAGE_CONCENTRATION_THRESHOLD = 0.8
+
+
+def _platform_concentration(candidates) -> tuple[str | None, float]:
+    """The dominant platform label and its share of this one stage's candidates.
+
+    Returns (None, 0.0) for an empty stage -- there is nothing to react to, so the caller
+    should not spend further budget guessing at a follow-up.
+    """
+    if not candidates:
+        return None, 0.0
+    counts: dict[str, int] = {}
+    for candidate in candidates:
+        try:
+            label = platform_label(str(candidate.url))
+        except (ValueError, AttributeError):
+            continue
+        counts[label] = counts.get(label, 0) + 1
+    if not counts:
+        return None, 0.0
+    label, count = max(counts.items(), key=lambda item: item[1])
+    return label, count / len(candidates)
 
 
 def collector_source_ids(collectors) -> set[str]:
@@ -939,70 +972,34 @@ class GujigiBot(commands.Bot):
                 break
             phase = "expanded" if expanded else "baseline"
             cached = await self.store.codex_run(local_date, phase)
+            freshly_computed = False
             if cached is None and await self.store.claim_codex_run(
                 local_date, phase, trigger, not expanded and datetime.now(KST).weekday() == 6
             ):
+                freshly_computed = True
                 readiness = worker_health(self.codex_spool)
-                started = time_module.monotonic()
                 is_deep = not expanded and datetime.now(KST).weekday() == 6
                 mode = "DEEP" if is_deep else ("ECONOMY" if expanded else "NORMAL")
                 if readiness != "READY":
-                    status, candidates, reason, search_events = readiness, [], readiness, 0
+                    status, duration, reason, search_events = readiness, 0.0, readiness, 0
                 else:
-                    try:
-                        from .codex_worker import RESEARCH_MODES
-                        from .discovery_plan import DEFAULT_WEIGHTS, adaptive_region_weights
-
-                        exclude_companies = await self.store.recent_candidate_companies(40)
-                        region_weights = adaptive_region_weights(
-                            DEFAULT_WEIGHTS, await self.store.region_statistics()
-                        )
-                        result = await submit(
-                            self.codex_spool,
-                            expanded=expanded,
-                            deep=is_deep,
-                            keywords=keywords,
-                            mode=mode,
-                            exclude_companies=exclude_companies,
-                            timeout=RESEARCH_MODES[mode]["timeout"] + 30,
-                            region_weights=region_weights,
-                        )
-                        status, candidates = result.status, result.candidates
-                        reason = getattr(result, "reason", "")
-                        search_events = getattr(result, "web_search_events", 0)
-                    except (OSError, ValueError, TimeoutError) as exc:
-                        status, candidates, reason, search_events = (
-                            "FAILED",
-                            [],
-                            type(exc).__name__,
-                            0,
-                        )
+                    status, duration, reason, search_events = await self._run_research_stages(
+                        summary,
+                        ordinary_collectors,
+                        configured_ids,
+                        enabled,
+                        board_labels,
+                        mode=mode,
+                        expanded=expanded,
+                        deep=is_deep,
+                        keywords=keywords,
+                        name=name,
+                    )
                 summary.ai_search_events += search_events
-                duration = round(time_module.monotonic() - started, 2)
-                from .worker_spool import MAX_RESULT_BYTES
-
-                payload = json.dumps([item.model_dump(mode="json") for item in candidates])
-                if len(payload.encode("utf-8")) > MAX_RESULT_BYTES:
-                    # Preserve as many validated candidates as fit instead of discarding an
-                    # entire successful batch (V1 defect 5.3).
-                    kept = list(candidates)
-                    while (
-                        kept
-                        and len(
-                            json.dumps([item.model_dump(mode="json") for item in kept]).encode(
-                                "utf-8"
-                            )
-                        )
-                        > MAX_RESULT_BYTES
-                    ):
-                        kept.pop()
-                    dropped = len(candidates) - len(kept)
-                    candidates = kept
-                    payload = json.dumps([item.model_dump(mode="json") for item in candidates])
-                    reason = f"persisted {len(kept)}, dropped {dropped} over transport limit"[:300]
-                await self.store.finish_codex_run(
-                    local_date, phase, status, payload, duration, reason
-                )
+                # Each stage already persisted its own candidates via collect_once above --
+                # the cache row below is an audit/dedup record only (so a same-day repeat
+                # trigger does not re-invoke Codex), not a replay payload to re-merge.
+                await self.store.finish_codex_run(local_date, phase, status, "[]", duration, reason)
                 cached = await self.store.codex_run(local_date, phase)
             if cached is None:
                 cached = await self.store.codex_run(local_date, phase)
@@ -1014,6 +1011,8 @@ class GujigiBot(commands.Bot):
                 summary.failures += 1
                 if expanded or status in {"AUTH_REQUIRED", "USAGE_LIMITED", "WORKER_UNAVAILABLE"}:
                     break
+                continue
+            if freshly_computed:
                 continue
             from .codex_worker import Candidate
 
@@ -1028,6 +1027,106 @@ class GujigiBot(commands.Bot):
                 name,
             )
             summary.collector_status[name] = summary.collector_status.get(name, status)
+
+    async def _run_research_stages(
+        self,
+        summary,
+        ordinary_collectors,
+        configured_ids,
+        enabled,
+        board_labels,
+        *,
+        mode: str,
+        expanded: bool = False,
+        deep: bool = False,
+        keywords: list[str],
+        name: str,
+    ) -> tuple[str, float, str, int]:
+        """Runs up to RESEARCH_STAGE_LIMITS[mode] bounded Codex stages in one research
+        call, persisting each stage's candidates immediately (via collect_once inside
+        _merge_ai_candidates_into_summary) instead of waiting for every stage to finish.
+        A follow-up stage only happens when the previous stage's own candidates were
+        heavily concentrated on one platform (e.g. all-Wanted, see
+        _platform_concentration) -- it explicitly asks Codex to avoid that platform next.
+        An empty or already-diversified stage stops immediately, so ECONOMY/NORMAL/DEEP
+        differ in actual work done, not just prompt wording, while never looping forever
+        on a genuinely empty day. Returns (status, total_duration, reason, search_events)
+        for the caller's existing cache/audit persistence.
+        """
+        from .codex_worker import RESEARCH_MODES
+        from .discovery_plan import DEFAULT_WEIGHTS, adaptive_region_weights
+
+        max_stages = RESEARCH_STAGE_LIMITS.get(mode, 1)
+        region_weights = adaptive_region_weights(
+            DEFAULT_WEIGHTS, await self.store.region_statistics()
+        )
+        exclude_companies = list(await self.store.recent_candidate_companies(40))
+        # Wanted postings can never be promoted to a delivered SEARCH_EVIDENCE_ONLY job
+        # (ai_candidates.BLOCKED_PLATFORM_HOSTS) -- asking Codex to spend search budget
+        # there is pure waste regardless of measured concentration.
+        avoid_platforms = ["wanted"]
+        status: str | None = None
+        reason = ""
+        total_duration = 0.0
+        total_search_events = 0
+        stages_completed = 0
+        for stage in range(max_stages):
+            started = time_module.monotonic()
+            try:
+                result = await submit(
+                    self.codex_spool,
+                    expanded=expanded,
+                    deep=deep,
+                    keywords=keywords,
+                    mode=mode,
+                    exclude_companies=exclude_companies[:40],
+                    avoid_platforms=avoid_platforms[:10],
+                    timeout=RESEARCH_MODES[mode]["timeout"] + 30,
+                    region_weights=region_weights,
+                )
+                stage_status, candidates = result.status, result.candidates
+                stage_reason = getattr(result, "reason", "")
+                search_events = getattr(result, "web_search_events", 0)
+            except (OSError, ValueError, TimeoutError) as exc:
+                stage_status, candidates, stage_reason, search_events = (
+                    "FAILED",
+                    [],
+                    type(exc).__name__,
+                    0,
+                )
+            total_duration += round(time_module.monotonic() - started, 2)
+            total_search_events += search_events
+            if stage_status != "SUCCESS":
+                if status is None:
+                    status, reason = stage_status, stage_reason
+                break
+            stages_completed += 1
+            status, reason = "SUCCESS", stage_reason
+            await self._merge_ai_candidates_into_summary(
+                summary,
+                candidates,
+                ordinary_collectors,
+                configured_ids,
+                enabled,
+                board_labels,
+                name,
+            )
+            dominant, concentration = _platform_concentration(candidates)
+            if (
+                dominant is None
+                or concentration < STAGE_CONCENTRATION_THRESHOLD
+                or stage == max_stages - 1
+            ):
+                break
+            exclude_companies = list(
+                {*exclude_companies, *(c.company[:80] for c in candidates if c.company)}
+            )
+            avoid_platforms = list({*avoid_platforms, dominant})
+        if stages_completed > 1:
+            reason = (
+                f"{stages_completed}단계 적응형 검색 수행 (마지막 단계 이전 플랫폼 편중 회피 적용)"
+            )[:300]
+        return status or "FAILED", round(total_duration, 2), reason, total_search_events
 
     async def _merge_ai_candidates_into_summary(
         self, summary, candidates, ordinary_collectors, configured_ids, enabled, board_labels, name
@@ -1119,8 +1218,6 @@ class GujigiBot(commands.Bot):
         Codex again, independent of whatever codex_discovery_runs already holds for today."""
         import uuid
 
-        from .codex_worker import RESEARCH_MODES
-
         configured_ids = collector_source_ids(ordinary_collectors)
         enabled = {name for name, _, active in await self.store.source_rows() if active}
         board_labels = await self.store.board_labels()
@@ -1130,62 +1227,29 @@ class GujigiBot(commands.Bot):
         readiness = worker_health(self.codex_spool)
         run_id = uuid.uuid4().hex
         await self.store.start_manual_research_run(run_id, mode, requested_by)
-        started = time_module.monotonic()
         if readiness != "READY":
-            status, candidates, reason, search_events = readiness, [], readiness, 0
+            status, duration, reason, search_events = readiness, 0.0, readiness, 0
         else:
-            try:
-                from .discovery_plan import DEFAULT_WEIGHTS, adaptive_region_weights
-
-                keywords = [word for _, word in await self.store.keywords()]
-                exclude_companies = await self.store.recent_candidate_companies(40)
-                region_weights = adaptive_region_weights(
-                    DEFAULT_WEIGHTS, await self.store.region_statistics()
-                )
-                result = await submit(
-                    self.codex_spool,
-                    mode=mode,
-                    keywords=keywords,
-                    exclude_companies=exclude_companies,
-                    timeout=RESEARCH_MODES[mode]["timeout"] + 30,
-                    region_weights=region_weights,
-                )
-                status, candidates = result.status, result.candidates
-                reason = getattr(result, "reason", "")
-                search_events = getattr(result, "web_search_events", 0)
-            except (OSError, ValueError, TimeoutError) as exc:
-                status, candidates, reason, search_events = "FAILED", [], type(exc).__name__, 0
+            keywords = [word for _, word in await self.store.keywords()]
+            status, duration, reason, search_events = await self._run_research_stages(
+                summary,
+                ordinary_collectors,
+                configured_ids,
+                enabled,
+                board_labels,
+                mode=mode,
+                keywords=keywords,
+                name="codex_manual",
+            )
         summary.ai_search_events += search_events
-        duration = round(time_module.monotonic() - started, 2)
-        from .worker_spool import MAX_RESULT_BYTES
-
-        payload = json.dumps([item.model_dump(mode="json") for item in candidates])
-        if len(payload.encode("utf-8")) > MAX_RESULT_BYTES:
-            kept = list(candidates)
-            while (
-                kept
-                and len(json.dumps([item.model_dump(mode="json") for item in kept]).encode("utf-8"))
-                > MAX_RESULT_BYTES
-            ):
-                kept.pop()
-            candidates = kept
-            payload = json.dumps([item.model_dump(mode="json") for item in candidates])
-        await self.store.finish_manual_research_run(run_id, status, payload, duration, reason)
+        # Each stage already persisted its own candidates (see _run_research_stages) --
+        # this row is an audit record of the run itself, not a replay payload.
+        await self.store.finish_manual_research_run(run_id, status, "[]", duration, reason)
         summary.collector_status["codex_manual"] = status
         summary.ai_duration_seconds += duration
         if status != "SUCCESS":
             summary.ai_failure_reasons["codex_manual"] = reason or status
             summary.failures += 1
-            return summary
-        await self._merge_ai_candidates_into_summary(
-            summary,
-            candidates,
-            ordinary_collectors,
-            configured_ids,
-            enabled,
-            board_labels,
-            "codex_manual",
-        )
         return summary
 
     async def refresh_existing_presentation(self) -> bool:

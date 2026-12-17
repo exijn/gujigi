@@ -143,6 +143,7 @@ async def discover(
     exclude_companies: list[str] | None = None,
     timeout: int | None = None,
     region_weights: tuple[int, ...] | None = None,
+    avoid_platforms: list[str] | None = None,
 ):
     """Run one bounded Codex research pass. `mode` sets the advisory search/candidate
     budget (RESEARCH_MODES); the application still enforces a hard candidate-count and
@@ -152,6 +153,13 @@ async def discover(
     call only -- it lets the bot (which has DB access) pass in weights adapted from measured
     yield (discovery_plan.adaptive_region_weights) without the worker ever touching the
     database itself; the worker's DB/credential isolation is unchanged.
+
+    `avoid_platforms`, if given, is a short list of plain-text platform names the bot wants
+    this call to de-emphasize -- used for both the permanent Wanted exclusion (its postings
+    can never be promoted to a delivered SEARCH_EVIDENCE_ONLY job, so asking Codex to spend
+    its search budget there is pure waste) and for a measured, same-run follow-up stage that
+    avoids whichever platform dominated the previous stage's results (discovery_plan source
+    diversity, see bot._run_research_stages).
     """
     plan = RESEARCH_MODES.get(mode, RESEARCH_MODES["NORMAL"])
     timeout = min(timeout or plan["timeout"], HARD_TIMEOUT_CEILING)
@@ -203,6 +211,14 @@ async def discover(
                 prompt += (
                     " 다음 회사·출처는 최근 검색에서 이미 충분히 다뤘으니 새로운 회사·플랫폼·직무를 "
                     "우선하세요: " + json.dumps(recent, ensure_ascii=False)
+                )
+        if avoid_platforms:
+            platforms = [name[:40] for name in avoid_platforms[:10] if name.strip()]
+            if platforms:
+                prompt += (
+                    " 다음 플랫폼은 이번 검색에서 가급적 피하고 다른 소스에 집중하세요(자동 처리 "
+                    "정책상 제외되거나 직전 단계에서 이미 과도하게 발견되었습니다): "
+                    + json.dumps(platforms, ensure_ascii=False)
                 )
         environment = {
             "CODEX_HOME": str(auth_directory),

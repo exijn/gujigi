@@ -28,6 +28,7 @@ class Request(BaseModel):
     mode: str = Field(default="NORMAL", pattern=r"^(ECONOMY|NORMAL|DEEP)$")
     exclude_companies: list[str] = Field(default_factory=list, max_length=40)
     region_weights: tuple[int, int, int, int, int] | None = None
+    avoid_platforms: list[str] = Field(default_factory=list, max_length=10)
 
 
 class Result(BaseModel):
@@ -152,6 +153,7 @@ async def submit(
     exclude_companies: list[str] | None = None,
     timeout: float = 150,
     region_weights: tuple[int, ...] | None = None,
+    avoid_platforms: list[str] | None = None,
 ) -> Result:
     requests, results = spool_paths(root)
     request = Request(
@@ -162,6 +164,7 @@ async def submit(
         mode=mode,
         exclude_companies=(exclude_companies or [])[:40],
         region_weights=tuple(region_weights) if region_weights else None,
+        avoid_platforms=(avoid_platforms or [])[:10],
     )
     request_path = requests / f"{request.id.hex}.json"
     result_path = results / f"{request.id.hex}.json"
@@ -210,6 +213,7 @@ async def process_once(root: Path, auth_directory: Path) -> int:
                 mode=request.mode,
                 exclude_companies=request.exclude_companies,
                 region_weights=request.region_weights,
+                avoid_platforms=request.avoid_platforms,
             )
         except Exception:  # noqa: BLE001 - worker failure becomes a recorded result
             status, candidates, web_search_events = "FAILED", [], 0
