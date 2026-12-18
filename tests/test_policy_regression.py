@@ -355,7 +355,7 @@ def test_cross_platform_duplicate_note_flags_same_company_similar_title_differen
         title="JAVA/JSP 백엔드 개발자 (광주)",
         source="codex-search:zighang",
     )
-    existing = [(19, "타이드플로", "JAVA/JSP 백엔드 개발자", "codex-search:saramin")]
+    existing = [(19, "타이드플로", "JAVA/JSP 백엔드 개발자", "codex-search:saramin", None)]
     note = cross_platform_duplicate_note(job, existing)
     assert note is not None
     assert "#19" in note
@@ -366,10 +366,10 @@ def test_cross_platform_duplicate_note_ignores_same_source_and_different_company
     from gujigi.policy import cross_platform_duplicate_note
 
     job = posting(company="Example", title="Backend Engineer", source="codex-search:saramin")
-    same_source = [(1, "Example", "Backend Engineer", "codex-search:saramin")]
+    same_source = [(1, "Example", "Backend Engineer", "codex-search:saramin", None)]
     assert cross_platform_duplicate_note(job, same_source) is None
 
-    different_company = [(2, "Other Co", "Backend Engineer", "codex-search:zighang")]
+    different_company = [(2, "Other Co", "Backend Engineer", "codex-search:zighang", None)]
     assert cross_platform_duplicate_note(job, different_company) is None
 
 
@@ -379,8 +379,35 @@ def test_cross_platform_duplicate_note_never_merges_unrelated_roles_at_the_same_
     from gujigi.policy import cross_platform_duplicate_note
 
     job = posting(company="Example", title="Backend Engineer", source="codex-search:saramin")
-    unrelated_role = [(3, "Example", "Marketing Manager", "codex-search:zighang")]
+    unrelated_role = [(3, "Example", "Marketing Manager", "codex-search:zighang", None)]
     assert cross_platform_duplicate_note(job, unrelated_role) is None
+
+
+def test_cross_platform_duplicate_note_uses_stronger_wording_at_high_confidence():
+    """V2.2 Phase 8: near-exact title match AND matching stated location is strong
+    enough evidence for a more assertive note -- still never a merge/suppression."""
+    from gujigi.policy import cross_platform_duplicate_note
+
+    job = posting(
+        company="타이드플로",
+        title="JAVA/JSP 백엔드 개발자",
+        location="광주 남구",
+        source="codex-search:zighang",
+    )
+    existing = [(20, "타이드플로", "JAVA/JSP 백엔드 개발자", "codex-search:saramin", "광주 남구")]
+    note = cross_platform_duplicate_note(job, existing)
+    assert note is not None
+    assert "매우 높" in note
+    assert "#20" in note
+
+    # Same near-exact title, but no location given on one side -- not enough evidence
+    # for the stronger wording, falls back to the ordinary advisory note.
+    job_no_location = posting(
+        company="타이드플로", title="JAVA/JSP 백엔드 개발자", source="codex-search:zighang2"
+    )
+    weaker_note = cross_platform_duplicate_note(job_no_location, existing)
+    assert weaker_note is not None
+    assert "매우 높" not in weaker_note
 
 
 def test_age_restricted_roles_are_excluded_regardless_of_technical_match():

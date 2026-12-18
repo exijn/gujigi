@@ -339,6 +339,14 @@ _TITLE_NOISE = re.compile(r"[()\[\]/·,\-]|신입|경력|채용|모집|공고")
 # manual judgement, per the explicit instruction not to merge on title/company similarity
 # alone.
 CROSS_PLATFORM_TITLE_SIMILARITY = 0.8
+# V2.2 Phase 8: a second, stricter tier -- near-exact title match (not just "highly
+# similar") AND a matching stated location (when both postings give one) is strong
+# enough evidence to say so more assertively. It still never merges, suppresses, or
+# auto-closes either posting; only the wording of the advisory note changes. Identity
+# signals this project genuinely has (company/title/location) are used here --
+# fabricating a shared "original posting ID" across platforms that never actually
+# exposed a common identifier would not be honest evidence.
+CROSS_PLATFORM_HIGH_CONFIDENCE_SIMILARITY = 0.95
 
 
 def _normalized_company(name: str) -> str:
@@ -350,26 +358,45 @@ def _normalized_title(title: str) -> str:
     return re.sub(r"\s+", " ", cleaned).strip().casefold()
 
 
+def _normalized_location(location: str | None) -> str | None:
+    if not location:
+        return None
+    normalized = re.sub(r"\s+", "", location).casefold()
+    return normalized or None
+
+
 def cross_platform_duplicate_note(
-    job: Job, existing: list[tuple[int, str, str, str]]
+    job: Job, existing: list[tuple[int, str, str, str, str | None]]
 ) -> str | None:
     """An advisory-only signal that a different source may already carry the same
-    posting -- never a merge decision. `existing` is (job_id, company, title, source)."""
+    posting -- never a merge decision. `existing` is (job_id, company, title, source,
+    location)."""
     company_key = _normalized_company(job.company)
     if not company_key:
         return None
     title_key = _normalized_title(job.title)
     if not title_key:
         return None
-    for other_id, other_company, other_title, other_source in existing:
+    job_location = _normalized_location(job.location)
+    for other_id, other_company, other_title, other_source, other_location in existing:
         if other_source == job.source or _normalized_company(other_company) != company_key:
             continue
         similarity = SequenceMatcher(None, title_key, _normalized_title(other_title)).ratio()
-        if similarity >= CROSS_PLATFORM_TITLE_SIMILARITY:
+        if similarity < CROSS_PLATFORM_TITLE_SIMILARITY:
+            continue
+        location_matches = job_location is not None and job_location == _normalized_location(
+            other_location
+        )
+        if similarity >= CROSS_PLATFORM_HIGH_CONFIDENCE_SIMILARITY and location_matches:
             return (
-                f"다른 출처에서 유사한 공고가 이미 존재할 수 있음 (공고 #{other_id}, "
-                f"{other_source}) - 자동 병합하지 않음, 동일 공고인지 직접 확인 필요"
+                f"다른 출처의 공고 #{other_id}({other_source})와 회사·직무명·근무지가 "
+                "거의 동일함 - 자동 병합하지는 않았으나 동일 공고일 가능성이 매우 높음, "
+                "직접 확인 권장"
             )
+        return (
+            f"다른 출처에서 유사한 공고가 이미 존재할 수 있음 (공고 #{other_id}, "
+            f"{other_source}) - 자동 병합하지 않음, 동일 공고인지 직접 확인 필요"
+        )
     return None
 
 

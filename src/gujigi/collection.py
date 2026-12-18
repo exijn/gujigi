@@ -256,7 +256,7 @@ async def collect_once(store: Store, collectors) -> Summary:
                 summary.invalid += 1
                 await reject("save_failed", invalid=True)
                 continue
-            known_identities.append((saved_id, job.company, job.title, job.source))
+            known_identities.append((saved_id, job.company, job.title, job.source, job.location))
             if job.evidence_state == EvidenceState.SEARCH_EVIDENCE_ONLY:
                 # Only now has a Job actually been persisted -- not merely constructed.
                 await store.mark_candidate_stored(str(job.url))

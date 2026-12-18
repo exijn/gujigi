@@ -976,12 +976,12 @@ class Store:
             job.application_status = application_status
             return job
 
-    async def open_job_identities(self) -> list[tuple[int, str, str, str]]:
-        """(id, company, title, source) for every non-closed job -- feeds the conservative
-        cross-platform possible-duplicate check (policy.cross_platform_duplicate_note).
-        Reads the stored JSON directly rather than full Job validation; this project
-        tracks a personal job search, not a high-volume crawler, so a full scan at save
-        time is cheap at its actual scale."""
+    async def open_job_identities(self) -> list[tuple[int, str, str, str, str | None]]:
+        """(id, company, title, source, location) for every non-closed job -- feeds the
+        conservative cross-platform possible-duplicate check
+        (policy.cross_platform_duplicate_note). Reads the stored JSON directly rather
+        than full Job validation; this project tracks a personal job search, not a
+        high-volume crawler, so a full scan at save time is cheap at its actual scale."""
         async with self.connect() as db:
             rows = await db.execute_fetchall("SELECT id,data FROM jobs WHERE status!='CLOSED'")
         identities = []
@@ -996,6 +996,7 @@ class Store:
                     parsed.get("company", ""),
                     parsed.get("title", ""),
                     parsed.get("source", ""),
+                    parsed.get("location"),
                 )
             )
         return identities
