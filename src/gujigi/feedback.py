@@ -31,10 +31,13 @@ def personalization_note(
     job_technologies: list[str],
     positive_counts: dict[str, int],
     negative_counts: dict[str, int],
-) -> str | None:
-    """A conservative, owner-facing note only -- never changes grade or delivery order.
-    Only technologies with at least MIN_FEEDBACK_SAMPLES matching signals are mentioned,
-    so a single favorite or one "not interested" posting never generalizes to a trend."""
+) -> tuple[str | None, str | None]:
+    """Returns (note, signal). The note is owner-facing explanatory text; signal is
+    "positive"/"negative"/None, used by policy.delivery_priority as a bounded ordering
+    tiebreaker *within* a grade -- it never changes the grade itself (qualification
+    stays independent of learned preference) and never suppresses any posting. Only
+    technologies with at least MIN_FEEDBACK_SAMPLES matching signals are mentioned, so a
+    single favorite or one "not interested" posting never generalizes to a trend."""
     matched_positive = sorted(
         {
             name
@@ -50,7 +53,13 @@ def personalization_note(
         }
     )
     if matched_positive and not matched_negative:
-        return f"{', '.join(matched_positive)} 관련 공고에 즐겨찾기·지원 이력이 여러 건 있음"
+        return (
+            f"{', '.join(matched_positive)} 관련 공고에 즐겨찾기·지원 이력이 여러 건 있음",
+            "positive",
+        )
     if matched_negative and not matched_positive:
-        return f"{', '.join(matched_negative)} 관련 공고를 이전에 여러 번 관심 없음으로 표시함"
-    return None
+        return (
+            f"{', '.join(matched_negative)} 관련 공고를 이전에 여러 번 관심 없음으로 표시함",
+            "negative",
+        )
+    return None, None

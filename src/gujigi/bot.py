@@ -224,6 +224,33 @@ class GujigiBot(commands.Bot):
                 ),
                 inline=False,
             )
+        # V2.2 Phase 5: an owner-accessible way to inspect the live feedback signal that
+        # delivery_priority actually uses -- there is no separate persisted preference
+        # model to "reset" (the signal is always re-derived fresh from favorites/
+        # application history each time), so the way to change it is simply to change
+        # those favorites/statuses through the existing interactions.
+        from .feedback import MIN_FEEDBACK_SAMPLES, technology_feedback_counts
+
+        positive, negative = technology_feedback_counts(
+            await self.store.feedback_technology_signals()
+        )
+        learned_positive = sorted(
+            name for name, count in positive.items() if count >= MIN_FEEDBACK_SAMPLES
+        )
+        learned_negative = sorted(
+            name for name, count in negative.items() if count >= MIN_FEEDBACK_SAMPLES
+        )
+        if learned_positive or learned_negative:
+            lines = []
+            if learned_positive:
+                lines.append(f"선호: {', '.join(learned_positive)}")
+            if learned_negative:
+                lines.append(f"비선호: {', '.join(learned_negative)}")
+            embed.add_field(
+                name="학습된 기술 선호(발송 순서에만 반영, 등급에는 영향 없음)",
+                value="\n".join(lines),
+                inline=False,
+            )
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
     async def help_app_command(self, interaction: discord.Interaction):

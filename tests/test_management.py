@@ -48,6 +48,43 @@ async def test_management_requires_owner_guild_and_admin_channel(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_stats_command_shows_learned_technology_preferences(tmp_path):
+    """V2.2 Phase 5: an owner-accessible way to inspect the live feedback signal that
+    delivery_priority actually uses."""
+    from datetime import UTC, datetime
+
+    from gujigi.models import Job
+
+    store = Store(tmp_path / "stats-feedback.db")
+    await store.initialize()
+    for index in range(3):
+        job = Job(
+            company=f"Liked{index}",
+            title="Backend Engineer",
+            url=f"https://job-boards.greenhouse.io/liked{index}/jobs/1",
+            source=f"greenhouse:liked{index}",
+            original_verified=True,
+            verified_at=datetime.now(UTC),
+            technologies=["Java"],
+        )
+        await store.save(job)
+        await store.favorite(index + 1, True)
+    bot = GujigiBot(store, {}, 42, 5)
+    bot.channels_by_name["봇-관리"] = SimpleNamespace(id=9)
+    try:
+        owner = interaction(42, 9)
+        await bot.stats_command(owner)
+        embed = owner.replies[0][1]["embed"]
+        field = next(f for f in embed.fields if f.name.startswith("학습된 기술 선호"))
+        # technology_feedback_counts keys are casefolded for matching purposes; display
+        # here is lowercase as a result (a cosmetic detail, not a correctness concern).
+        assert "java" in field.value
+        assert "선호:" in field.value
+    finally:
+        await bot.close()
+
+
+@pytest.mark.asyncio
 async def test_source_approval_requires_owner_career_evidence_and_collector_confirmation(
     tmp_path, monkeypatch
 ):

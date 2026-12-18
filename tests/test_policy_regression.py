@@ -279,6 +279,38 @@ def test_delivery_priority_uses_real_job_id_as_recency_tiebreaker():
     assert delivery_priority(same_grade_a, job_id=9) > delivery_priority(same_grade_b, job_id=5)
 
 
+def test_delivery_priority_uses_feedback_signal_as_a_bounded_within_grade_tiebreaker():
+    """V2.2 Phase 5: a positive personalization signal orders a posting ahead of, and a
+    negative one behind, same-grade/same-urgency postings with no signal -- but it must
+    never change the grade ranking itself (qualification stays independent of learned
+    preference)."""
+    from gujigi.policy import delivery_priority
+
+    no_signal = posting(recommendation_grade=Grade.A, url="https://example.com/jobs/20")
+    liked = posting(
+        recommendation_grade=Grade.A,
+        personalization_signal="positive",
+        url="https://example.com/jobs/21",
+    )
+    disliked = posting(
+        recommendation_grade=Grade.A,
+        personalization_signal="negative",
+        url="https://example.com/jobs/22",
+    )
+    assert delivery_priority(liked) < delivery_priority(no_signal) < delivery_priority(disliked)
+    # A positive signal on a lower grade must never outrank a higher grade -- the grade
+    # tier always wins first.
+    higher_grade_no_signal = posting(
+        recommendation_grade=Grade.S, url="https://example.com/jobs/23"
+    )
+    lower_grade_liked = posting(
+        recommendation_grade=Grade.A,
+        personalization_signal="positive",
+        url="https://example.com/jobs/24",
+    )
+    assert delivery_priority(higher_grade_no_signal) < delivery_priority(lower_grade_liked)
+
+
 def test_cross_platform_duplicate_note_flags_same_company_similar_title_different_source():
     """Phase 4 (V2.1): the real Tideflo case -- same company, near-identical title
     (one side adds a region name), different platforms, no shared identifier."""

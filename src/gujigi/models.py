@@ -135,6 +135,11 @@ class Job(BaseModel):
     # this posting has enough prior feedback signals to say anything (see
     # feedback.MIN_FEEDBACK_SAMPLES).
     personalization_note: str | None = None
+    # Phase 5 (V2.2): "positive"/"negative"/None, companion to personalization_note --
+    # used by policy.delivery_priority as a bounded within-grade ordering tiebreaker
+    # only. Kept as a separate structured field rather than re-parsing the Korean note
+    # text, so the ordering logic never depends on exact display wording.
+    personalization_signal: str | None = None
 
     @model_validator(mode="after")
     def _default_evidence_state(self) -> "Job":

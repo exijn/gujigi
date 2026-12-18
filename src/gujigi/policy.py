@@ -540,15 +540,22 @@ def assess_qualification(job: Job) -> Assessment:
 _GRADE_PRIORITY = {Grade.S: 0, Grade.A: 1, Grade.B: 2, Grade.C: 3, Grade.EXCLUDED: 4}
 
 
-def delivery_priority(job: Job, job_id: int = 0) -> tuple[int, int, int]:
+def delivery_priority(job: Job, job_id: int = 0) -> tuple[int, int, int, int]:
     """Lower sorts first. Separates recommendation fit from notification urgency (spec 11):
     grade is the primary key, a verified imminent closing date is a secondary tiebreaker
     (an unverified AI-guessed deadline must not create misleading urgency -- only a deadline
-    on an evidence-backed job counts), and discovery recency (job_id, monotonic on first
-    insert, so it stands in for discovery order) is the explicit final tiebreaker so an
-    older useful candidate is never starved indefinitely behind a stream of same-grade new
-    ones. Callers that omit job_id get a stable default (0) rather than an error -- the
-    caller is then relying on whatever ordering it fed in, same as Python's stable sort."""
+    on an evidence-backed job counts). A bounded, explainable feedback nudge (V2.2 Phase 5)
+    comes next: feedback.personalization_signal already requires MIN_FEEDBACK_SAMPLES
+    matching signals before it is ever set (never a single favorite or dislike), so a
+    "positive" signal is ordered ahead of, and a "negative" signal behind, same-grade/
+    same-urgency postings with no signal at all -- it never changes the grade itself
+    (qualification stays independent of learned preference), only breaks a tie within it,
+    and a dislike only deprioritizes *this* posting, never suppresses it or anything else
+    mentioning the same technology. Discovery recency (job_id, monotonic on first insert)
+    remains the final tiebreaker so an older useful candidate is never starved indefinitely
+    behind a stream of same-grade new ones. Callers that omit job_id get a stable default
+    (0) rather than an error -- the caller is then relying on whatever ordering it fed in,
+    same as Python's stable sort."""
     grade_rank = _GRADE_PRIORITY.get(job.recommendation_grade, 3)
     deadline_urgency = 9999
     if job.deadline and job.evidence_state in (
@@ -558,4 +565,5 @@ def delivery_priority(job: Job, job_id: int = 0) -> tuple[int, int, int]:
         days_left = (job.deadline - date.today()).days
         if days_left >= 0:
             deadline_urgency = days_left
-    return (grade_rank, deadline_urgency, job_id)
+    personalization_rank = {"positive": 0, "negative": 2}.get(job.personalization_signal, 1)
+    return (grade_rank, deadline_urgency, personalization_rank, job_id)

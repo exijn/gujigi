@@ -241,7 +241,7 @@ async def collect_once(store: Store, collectors) -> Summary:
             duplicate_note = cross_platform_duplicate_note(job, known_identities)
             if duplicate_note:
                 job.unresolved = [*job.unresolved, duplicate_note]
-            job.personalization_note = personalization_note(
+            job.personalization_note, job.personalization_signal = personalization_note(
                 job.technologies, positive_feedback, negative_feedback
             )
             summary.eligible += 1
