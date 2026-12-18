@@ -71,3 +71,18 @@ def test_summary_embed_omits_send_composition_when_nothing_was_sent():
     summary = Summary(notified=0, notified_new_discovery=0)
     embed = summary_embed_from_payload(summary_payload(summary, "2026-12-17", []))
     assert "발송 구성" not in {field.name for field in embed.fields}
+
+
+def test_summary_embed_surfaces_uncertain_deliveries():
+    """V2.2 Phase 2: deliver_pending's uncertain-delivery count was previously tracked
+    internally but discarded by the caller -- now visible to the owner."""
+    summary = Summary(notified=3, notified_new_discovery=3, delivery_uncertain=2)
+    embed = summary_embed_from_payload(summary_payload(summary, "2026-12-18", []))
+    fields = {field.name: field.value for field in embed.fields}
+    assert fields["발송 확인 중"] == "2건 (다음 실행에서 자동 재확인)"
+
+
+def test_summary_embed_omits_uncertain_field_when_zero():
+    summary = Summary(notified=1, notified_new_discovery=1, delivery_uncertain=0)
+    embed = summary_embed_from_payload(summary_payload(summary, "2026-12-18", []))
+    assert "발송 확인 중" not in {field.name for field in embed.fields}

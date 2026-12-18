@@ -1203,7 +1203,9 @@ async def test_fresh_research_never_replays_todays_automatic_cache(tmp_path):
     # stage because the fake result was 100% concentrated on one platform/company.
     assert submitted_modes == ["NORMAL", "NORMAL"]
     assert summary.collector_status["codex_manual"] == "SUCCESS"
-    assert summary.ai_discovered_candidates == 2
+    # V2.2 Phase 2: the same URL reappearing in stage 2 must not double-count as a
+    # second discovery in the run-level report counters either (previously it did).
+    assert summary.ai_discovered_candidates == 1
     jobs, _ = await store.counts()
     assert jobs == 1  # the second stage's identical URL dedupes against the first
     saved = await store.job(1)
@@ -1350,3 +1352,150 @@ async def test_follow_up_stage_stops_immediately_on_an_empty_result(tmp_path):
         finally:
             await bot.close()
     assert calls == ["DEEP"]
+
+
+def test_classify_research_outcome_pure_function():
+    from gujigi.bot import _classify_research_outcome
+
+    # Single successful stage: unchanged plain SUCCESS with that stage's own reason.
+    assert _classify_research_outcome(["SUCCESS"], [""], 1) == ("SUCCESS", "")
+    # Two clean stages: SUCCESS with the "adaptive multi-stage" note.
+    status, reason = _classify_research_outcome(["SUCCESS", "SUCCESS"], ["", ""], 2)
+    assert status == "SUCCESS"
+    assert "2단계" in reason
+    # First stage fails outright (no earlier success to preserve): reported as-is.
+    assert _classify_research_outcome(["TIMEOUT"], ["timed out"], 0) == (
+        "TIMEOUT",
+        "timed out",
+    )
+    # V2.2 Phase 2 fix: a successful first stage followed by a failed second stage must
+    # be PARTIAL_SUCCESS, with the second stage's own failure reason preserved -- not a
+    # bare SUCCESS that silently drops what happened on the later stage.
+    status, reason = _classify_research_outcome(["SUCCESS", "FAILED"], ["", "connection reset"], 1)
+    assert status == "PARTIAL_SUCCESS"
+    assert "connection reset" in reason
+    assert "1단계 성공" in reason
+    # A timeout-salvage stage (PARTIAL_SUCCESS) as the only/last stage stays
+    # PARTIAL_SUCCESS, preserving its own salvage reason.
+    status, reason = _classify_research_outcome(["PARTIAL_SUCCESS"], ["salvaged 3"], 1)
+    assert status == "PARTIAL_SUCCESS"
+    assert reason == "salvaged 3"
+
+
+@pytest.mark.asyncio
+async def test_a_later_stage_failure_after_an_earlier_success_is_partial_not_hidden(
+    tmp_path,
+):
+    """Integration version of the same V2.2 Phase 2 fix: drive it through
+    fresh_research end-to-end, not just the pure classifier."""
+    store = Store(tmp_path / "partial-after-success.db")
+    await store.initialize()
+    concentrated_candidate = Candidate(
+        company="Saramin1",
+        title="Backend",
+        url="https://www.saramin.co.kr/job-search/view?rec_idx=1",
+    )
+    calls = []
+
+    async def fake_submit(
+        _spool, *, mode, keywords, exclude_companies, avoid_platforms, timeout, **_kwargs
+    ):
+        calls.append(mode)
+        if len(calls) == 1:
+            return SimpleNamespace(
+                status="SUCCESS",
+                candidates=[concentrated_candidate],
+                reason="",
+                web_search_events=1,
+            )
+        return SimpleNamespace(
+            status="FAILED", candidates=[], reason="worker crashed", web_search_events=0
+        )
+
+    import unittest.mock
+
+    with unittest.mock.patch.multiple(
+        "gujigi.bot", submit=fake_submit, worker_health=lambda _spool: "READY"
+    ):
+        bot = GujigiBot(store, {}, 42, None, codex_spool=tmp_path)
+        try:
+            summary = Summary()
+            await bot.fresh_research(summary, [], mode="NORMAL", requested_by=99)
+        finally:
+            await bot.close()
+    assert len(calls) == 2  # stage 1's 100% concentration triggered the follow-up
+    assert summary.collector_status["codex_manual"] == "PARTIAL_SUCCESS"
+    assert "worker crashed" in summary.ai_failure_reasons["codex_manual"]
+    # Stage 1's real result was still persisted -- a later stage's failure must not
+    # erase or hide work that already succeeded.
+    jobs, _ = await store.counts()
+    assert jobs == 1
+
+
+@pytest.mark.asyncio
+async def test_cross_stage_candidate_counts_are_not_double_counted(tmp_path):
+    """V2.2 Phase 2: the same URL rediscovered by a follow-up stage must not inflate
+    ai_discovered_candidates/ai_unique_candidates a second time just because it
+    reappeared -- collect_once already dedupes at the storage level; the report
+    counters previously summed per stage with no run-wide identity check."""
+    store = Store(tmp_path / "cross-stage-dedup.db")
+    await store.initialize()
+    repeated = Candidate(
+        company="Saramin1",
+        title="Backend",
+        url="https://www.saramin.co.kr/job-search/view?rec_idx=1",
+    )
+    genuinely_new = Candidate(
+        company="Zighang1", title="Backend", url="https://zighang.com/recruitment/aaaa"
+    )
+    calls = []
+
+    async def fake_submit(
+        _spool, *, mode, keywords, exclude_companies, avoid_platforms, timeout, **_kwargs
+    ):
+        calls.append(mode)
+        candidates = [repeated] if len(calls) == 1 else [repeated, genuinely_new]
+        return SimpleNamespace(
+            status="SUCCESS", candidates=candidates, reason="", web_search_events=1
+        )
+
+    import unittest.mock
+
+    with unittest.mock.patch.multiple(
+        "gujigi.bot", submit=fake_submit, worker_health=lambda _spool: "READY"
+    ):
+        bot = GujigiBot(store, {}, 42, None, codex_spool=tmp_path)
+        try:
+            summary = Summary()
+            await bot.fresh_research(summary, [], mode="NORMAL", requested_by=99)
+        finally:
+            await bot.close()
+    assert len(calls) == 2
+    # 2 genuinely distinct URLs across the whole run, not 1 (stage 1) + 2 (stage 2) = 3.
+    assert summary.ai_discovered_candidates == 2
+    assert summary.ai_unique_candidates == 2
+    jobs, _ = await store.counts()
+    assert jobs == 2
+
+
+@pytest.mark.asyncio
+async def test_cached_codex_run_duration_is_not_added_to_a_fresh_calls_total(tmp_path):
+    """V2.2 Phase 2: reading today's already-cached Codex result must not add the
+    ORIGINAL run's duration into a later, unrelated _ai_passes call's own duration
+    total -- a cheap cache lookup is not freshly executed research time."""
+    store = Store(tmp_path / "cached-duration.db")
+    await store.initialize()
+    day = datetime.now(KST).date().isoformat()
+    assert await store.claim_codex_run(day, "baseline", "daily", False)
+    await store.finish_codex_run(day, "baseline", "SUCCESS", "[]", 250.0, "")
+
+    bot = GujigiBot(store, {}, 42, None, codex_spool=tmp_path)
+    try:
+        summary = Summary()
+        await bot._ai_passes(summary, [])
+    finally:
+        await bot.close()
+    assert summary.collector_status["codex_baseline"] == "SUCCESS"
+    # The 250s belongs to whichever call actually ran it earlier -- this call only read
+    # the cache, so its own duration total must stay at 0 for that phase.
+    assert summary.ai_duration_seconds == 0.0

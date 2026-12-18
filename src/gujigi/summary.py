@@ -102,15 +102,21 @@ def summary_embed(
         embed.add_field(name=name, value=f"{count}건", inline=True)
     if summary.notified:
         backlog = summary.notified - summary.notified_new_discovery
-        embed.add_field(
-            name="발송 구성",
+        value = (
             # Phase 9 (V2.1): a large "신규 발송" count can be almost entirely an older
             # backlog finally reaching the front of the per-channel delivery budget --
             # say so explicitly instead of letting it read as "N new postings today".
-            value=(
-                f"오늘 실제 신규 발견 {summary.notified_new_discovery}건 · "
-                f"기존 백로그 발송 {backlog}건"
-            ),
+            f"오늘 실제 신규 발견 {summary.notified_new_discovery}건 · 기존 백로그 발송 {backlog}건"
+        )
+        embed.add_field(name="발송 구성", value=value, inline=False)
+    if summary.delivery_uncertain:
+        # Phase 2 (V2.2): a send whose confirmation was lost (Discord timeout/error
+        # after the message may have actually gone through) was previously tracked by
+        # deliver_pending but silently discarded by the caller -- now surfaced so the
+        # owner can see it is still being reconciled, not missing.
+        embed.add_field(
+            name="발송 확인 중",
+            value=f"{summary.delivery_uncertain}건 (다음 실행에서 자동 재확인)",
             inline=False,
         )
     categories = "\n".join(

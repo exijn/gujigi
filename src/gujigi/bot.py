@@ -79,6 +79,32 @@ def _platform_concentration(candidates) -> tuple[str | None, float]:
     return label, count / len(candidates)
 
 
+def _classify_research_outcome(
+    stage_statuses: list[str], stage_reasons: list[str], stages_completed: int
+) -> tuple[str, str]:
+    """Combines one research run's per-stage outcomes into a single (status, reason)
+    pair. A later stage's outcome is never silently discarded (V2.2 Phase 2 fix): a
+    successful first stage followed by a failed second stage is reported as
+    PARTIAL_SUCCESS with the failure's own reason preserved, never a bare SUCCESS that
+    hides what actually happened on the later stage."""
+    if not stage_statuses:
+        return "FAILED", "no research stage executed"
+    usable = {"SUCCESS", "PARTIAL_SUCCESS"}
+    last_status = stage_statuses[-1]
+    last_reason = stage_reasons[-1]
+    if not any(status in usable for status in stage_statuses):
+        return last_status, last_reason
+    if last_status not in usable:
+        reason = f"{stages_completed}단계 성공 후 마지막 단계 실패: {last_reason or last_status}"
+        return "PARTIAL_SUCCESS", reason[:300]
+    if any(status == "PARTIAL_SUCCESS" for status in stage_statuses):
+        return "PARTIAL_SUCCESS", last_reason or f"{stages_completed}단계 중 일부만 완전히 성공"
+    if stages_completed > 1:
+        reason = f"{stages_completed}단계 적응형 검색 수행 (마지막 단계 이전 플랫폼 편중 회피 적용)"
+        return "SUCCESS", reason[:300]
+    return "SUCCESS", last_reason
+
+
 def collector_source_ids(collectors) -> set[str]:
     identifiers = set()
     for collector in collectors:
@@ -902,7 +928,11 @@ class GujigiBot(commands.Bot):
         }
         destinations["FAVORITE"] = self.channels_by_name["\uc990\uaca8\ucc3e\uae30"]
         async with self.favorite_lock:
-            summary.notified, _, summary.notified_new_discovery = await deliver_pending(
+            (
+                summary.notified,
+                summary.delivery_uncertain,
+                summary.notified_new_discovery,
+            ) = await deliver_pending(
                 self.store,
                 destinations,
                 self.favorite_callback,
@@ -1009,7 +1039,12 @@ class GujigiBot(commands.Bot):
                 cached = await self.store.codex_run(local_date, phase)
             status, candidate_payload, duration, reason, _deep = cached
             summary.collector_status[name] = status
-            summary.ai_duration_seconds += duration
+            # V2.2 Phase 2: a same-day cache-hit read must not add the ORIGINAL run's
+            # duration into THIS call's duration total -- that misrepresented a cheap
+            # cache lookup as if it had spent real time on fresh Codex research, and
+            # compounded further on every additional cache-hit trigger the same day.
+            if freshly_computed:
+                summary.ai_duration_seconds += duration
             if status != "SUCCESS":
                 summary.ai_failure_reasons[name] = reason or status
                 summary.failures += 1
@@ -1057,6 +1092,7 @@ class GujigiBot(commands.Bot):
         on a genuinely empty day. Returns (status, total_duration, reason, search_events)
         for the caller's existing cache/audit persistence.
         """
+        from .ai_candidates import candidate_url
         from .codex_worker import RESEARCH_MODES
         from .discovery_plan import DEFAULT_WEIGHTS, adaptive_region_weights
 
@@ -1069,8 +1105,14 @@ class GujigiBot(commands.Bot):
         # (ai_candidates.BLOCKED_PLATFORM_HOSTS) -- asking Codex to spend search budget
         # there is pure waste regardless of measured concentration.
         avoid_platforms = ["wanted"]
-        status: str | None = None
-        reason = ""
+        # Run-wide identity set (V2.2 Phase 2): a URL already counted in an earlier
+        # stage of this same run must not inflate ai_discovered_candidates/
+        # ai_unique_candidates a second time just because a later stage rediscovered
+        # it. collect_once already dedupes at the DB/storage level; this fixes the
+        # separate report-counter double-count.
+        seen_in_run: set[str] = set()
+        stage_statuses: list[str] = []
+        stage_reasons: list[str] = []
         total_duration = 0.0
         total_search_events = 0
         stages_completed = 0
@@ -1100,21 +1142,35 @@ class GujigiBot(commands.Bot):
                 )
             total_duration += round(time_module.monotonic() - started, 2)
             total_search_events += search_events
-            if stage_status != "SUCCESS":
-                if status is None:
-                    status, reason = stage_status, stage_reason
+            stage_statuses.append(stage_status)
+            stage_reasons.append(stage_reason)
+            if stage_status not in ("SUCCESS", "PARTIAL_SUCCESS"):
                 break
             stages_completed += 1
-            status, reason = "SUCCESS", stage_reason
+            new_this_run = []
+            for candidate in candidates:
+                try:
+                    identity = candidate_url(str(candidate.url))
+                except ValueError:
+                    new_this_run.append(candidate)
+                    continue
+                if identity in seen_in_run:
+                    continue
+                seen_in_run.add(identity)
+                new_this_run.append(candidate)
             await self._merge_ai_candidates_into_summary(
                 summary,
-                candidates,
+                new_this_run,
                 ordinary_collectors,
                 configured_ids,
                 enabled,
                 board_labels,
                 name,
             )
+            if stage_status == "PARTIAL_SUCCESS":
+                # A timeout already consumed this stage's budget -- do not immediately
+                # spend another full stage's timeout chasing a follow-up.
+                break
             dominant, concentration = _platform_concentration(candidates)
             if (
                 dominant is None
@@ -1126,11 +1182,8 @@ class GujigiBot(commands.Bot):
                 {*exclude_companies, *(c.company[:80] for c in candidates if c.company)}
             )
             avoid_platforms = list({*avoid_platforms, dominant})
-        if stages_completed > 1:
-            reason = (
-                f"{stages_completed}단계 적응형 검색 수행 (마지막 단계 이전 플랫폼 편중 회피 적용)"
-            )[:300]
-        return status or "FAILED", round(total_duration, 2), reason, total_search_events
+        status, reason = _classify_research_outcome(stage_statuses, stage_reasons, stages_completed)
+        return status, round(total_duration, 2), reason, total_search_events
 
     async def _merge_ai_candidates_into_summary(
         self, summary, candidates, ordinary_collectors, configured_ids, enabled, board_labels, name

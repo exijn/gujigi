@@ -64,6 +64,10 @@ class Summary:
     grade_counts: dict[str, int] = field(default_factory=dict)
     ai_search_events: int = 0
     region_search_evidence_only: dict[str, int] = field(default_factory=dict)
+    # Phase 2 (V2.2): deliver_pending's third return value (sent_new_discovery) was
+    # already tracked; its second value (uncertain deliveries -- a real send whose
+    # confirmation was lost, not yet resolved) was previously discarded by the caller.
+    delivery_uncertain: int = 0
 
 
 async def collect_once(store: Store, collectors) -> Summary:
