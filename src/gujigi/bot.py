@@ -26,7 +26,7 @@ from .database import POLICY_DOCS, Store, official_career_evidence_url
 from .delivery import deliver_pending
 from .discord_ui import detail_embed, notice_embed, posting_embed, posting_view, safe
 from .display import APPLICATION_LABELS, CATEGORY_LABELS, SOURCE_LABELS, STATE_LABELS
-from .enrichment import enrich_single_job
+from .enrichment import enrich_single_job, run_enrichment_cycle
 from .models import ApplicationStatus, Category, EnrichmentStatus
 from .schedule import KST as SCHEDULE_KST
 from .schedule import due_today, next_run
@@ -1623,6 +1623,7 @@ class GujigiBot(commands.Bot):
             return
         try:
             summary = await self.collect()
+            await self._run_enrichment_backfill()
             reminders = []
             for job_id, job, days in await self.store.due_favorites(local_date):
                 reminders.append(f"{safe(job.company, 100)} {safe(job.title, 120)} D-{days}")
@@ -1654,6 +1655,27 @@ class GujigiBot(commands.Bot):
             "PARTIAL_SUCCESS" if summary.failures else "SUCCESS",
             json.dumps(summary.__dict__, ensure_ascii=False),
         )
+
+    async def _run_enrichment_backfill(self):
+        """V2.3 Phase 8: gradual, resumable backfill of existing stored jobs -- reuses
+        the Phase 5 scheduler as-is (its 7-tier priority query already covers every
+        stored job needing enrichment, not just newly-discovered ones, and is naturally
+        resumable since each call just re-queries current state). Runs once per automatic
+        daily cycle, never on a manual /collect, so repeated manual testing can't multiply
+        Codex usage beyond the one bounded cycle/day this budget was sized for. A failure
+        here must never fail the daily report -- enrichment is a secondary enhancement,
+        not a requirement for discovery/delivery to have succeeded."""
+        if self.codex_spool is None:
+            return
+        try:
+            cycle_summary = await run_enrichment_cycle(self.store, spool_root=self.codex_spool)
+        except (OSError, ValueError) as exc:
+            logger.warning("enrichment backfill cycle failed: %s", exc)
+            return
+        for job_id in cycle_summary.updated_job_ids:
+            job = await self.store.job(job_id)
+            if job:
+                await self.update_posting_messages(job_id, job)
 
     async def send_daily_summary(self, local_date: str) -> bool:
         row = await self.store.daily_summary(local_date)

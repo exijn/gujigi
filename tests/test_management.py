@@ -360,6 +360,98 @@ async def test_enrich_command_reports_unknown_job_without_crashing(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_automatic_backfill_enriches_existing_jobs_and_updates_their_message(tmp_path):
+    """V2.3 Phase 8: _run_enrichment_backfill (called from automatic_collect) must reach
+    an existing stored job -- not just newly-discovered ones -- and, if it was already
+    delivered, update that job's live Discord message with the newly-enriched content."""
+    from datetime import UTC, datetime
+
+    from gujigi.codex_worker import Enrichment
+    from gujigi.models import Category, EvidenceState, Job
+    from gujigi.worker_spool import Request, Result, publish, spool_paths
+
+    store = Store(tmp_path / "backfill.db")
+    await store.initialize()
+    job = Job(
+        company="Example",
+        title="Backend Engineer",
+        url="https://example.com/jobs/1",
+        source="greenhouse:example",
+        category=Category.BACKEND,
+        original_verified=True,
+        evidence_state=EvidenceState.VERIFIED_ORIGINAL,
+        verified_at=datetime.now(UTC),
+    )
+    job_id, _ = await store.save(job)
+    await store.mark_sending(job_id, "BACKEND")
+    await store.mark_sent(job_id, "BACKEND", 321)
+    spool_root = tmp_path / "spool"
+    requests, results = spool_paths(spool_root)
+    bot = GujigiBot(store, {}, 42, 5, codex_spool=spool_root)
+    bot._connection.user = SimpleNamespace(id=1)
+    edits = []
+
+    class Channel:
+        async def fetch_message(self, message_id):
+            assert message_id == 321
+
+            async def edit(**kwargs):
+                edits.append(kwargs)
+
+            return SimpleNamespace(
+                author=SimpleNamespace(id=1),
+                embeds=[SimpleNamespace(footer=SimpleNamespace(text=f"Gujigi job:{job_id}"))],
+                edit=edit,
+            )
+
+    bot.channels_by_name["백엔드"] = Channel()
+
+    async def fake_worker():
+        while True:
+            pending = list(requests.glob("*.json"))
+            if pending:
+                request = Request.model_validate_json(pending[0].read_text(encoding="utf-8"))
+                publish(
+                    results / pending[0].name,
+                    Result(
+                        id=request.id,
+                        status="SUCCESS",
+                        enrichment=Enrichment(
+                            matched=True,
+                            company="Example",
+                            title="Backend Engineer",
+                            benefits=["4대 보험"],
+                        ),
+                    ).model_dump_json(),
+                )
+                pending[0].unlink()
+                return
+            await asyncio.sleep(0.01)
+
+    worker_task = asyncio.create_task(fake_worker())
+    try:
+        await bot._run_enrichment_backfill()
+        await worker_task
+        reloaded = await store.job(job_id)
+        assert reloaded.benefits == ["4대 보험"]
+        assert len(edits) == 1
+        assert edits[0]["embed"].footer.text == f"Gujigi job:{job_id}"
+    finally:
+        await bot.close()
+
+
+@pytest.mark.asyncio
+async def test_automatic_backfill_is_a_safe_noop_without_a_codex_spool(tmp_path):
+    store = Store(tmp_path / "backfill-disabled.db")
+    await store.initialize()
+    bot = GujigiBot(store, {}, 42, 5)  # codex_spool defaults to None
+    try:
+        await bot._run_enrichment_backfill()  # must not raise
+    finally:
+        await bot.close()
+
+
+@pytest.mark.asyncio
 async def test_detail_button_callback_replies_ephemerally_with_the_latest_job(tmp_path):
     """V2.3 Phase 7: the detail button must always load the job fresh from the store
     (not whatever was captured when the message was first sent) and always reply
