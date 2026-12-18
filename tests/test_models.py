@@ -10,6 +10,7 @@ from gujigi.models import (
     FieldEvidence,
     FieldEvidenceStatus,
     Job,
+    merge_job_for_persistence,
 )
 
 
@@ -102,3 +103,75 @@ def test_mandatory_and_preferred_qualifications_stay_distinct():
     )
     assert "대규모 트래픽 서비스 경험" not in job.mandatory_qualifications
     assert "Java 3년 이상" not in job.preferred_qualifications
+
+
+def test_merge_preserves_enrichment_fields_a_sparser_rediscovery_leaves_empty():
+    """V2.3 Phase 4: a plain ATS re-crawl's freshly-built Job knows nothing about
+    enrichment fields at all -- it must never silently erase what Phase 3 previously
+    confirmed just because its own copy of those fields is empty/default."""
+    previous = _minimal_job(
+        benefits=["4대 보험"],
+        mandatory_qualifications=["Kotlin 3년 이상"],
+        recruitment_process=["서류", "면접"],
+        compensation_type=CompensationType.FIXED,
+        compensation_min=50_000_000,
+        enrichment_status=EnrichmentStatus.COMPLETE,
+        field_evidence={
+            "benefits": FieldEvidence(status=FieldEvidenceStatus.CONFIRMED),
+        },
+    )
+    incoming = _minimal_job(status="OPEN")  # freshly rediscovered, no enrichment fields at all
+    merged = merge_job_for_persistence(previous, incoming)
+    assert merged.benefits == ["4대 보험"]
+    assert merged.mandatory_qualifications == ["Kotlin 3년 이상"]
+    assert merged.recruitment_process == ["서류", "면접"]
+    assert merged.compensation_type == CompensationType.FIXED
+    assert merged.compensation_min == 50_000_000
+    assert merged.enrichment_status == EnrichmentStatus.COMPLETE
+    assert merged.field_evidence["benefits"].status == FieldEvidenceStatus.CONFIRMED
+
+
+def test_merge_lets_incoming_values_win_when_actually_present():
+    previous = _minimal_job(benefits=["이전 복지"])
+    incoming = _minimal_job(benefits=["갱신된 복지"])
+    merged = merge_job_for_persistence(previous, incoming)
+    assert merged.benefits == ["갱신된 복지"]
+
+
+def test_merge_records_conflict_instead_of_silently_picking_a_value():
+    """Both sides have a different non-empty value and neither is CONFIRMED -- this must
+    be recorded as a genuine conflict, not silently resolved either way."""
+    previous = _minimal_job(
+        compensation_min=50_000_000,
+        field_evidence={"compensation_min": FieldEvidence(status=FieldEvidenceStatus.NOT_VERIFIED)},
+    )
+    incoming = _minimal_job(compensation_min=70_000_000)
+    merged = merge_job_for_persistence(previous, incoming)
+    assert merged.compensation_min == 70_000_000  # incoming wins the value...
+    assert (
+        merged.field_evidence["compensation_min"].status == FieldEvidenceStatus.CONFLICTING
+    )  # ...but the conflict is recorded, not hidden
+
+
+def test_merge_does_not_flag_a_conflict_when_old_value_was_confirmed_and_matches_logic():
+    """A CONFIRMED field (deterministic extraction from original evidence) is never
+    second-guessed into a conflict just because a later pass produced a different number
+    with no stronger evidence of its own."""
+    previous = _minimal_job(
+        compensation_min=50_000_000,
+        field_evidence={"compensation_min": FieldEvidence(status=FieldEvidenceStatus.CONFIRMED)},
+    )
+    incoming = _minimal_job(compensation_min=70_000_000)
+    merged = merge_job_for_persistence(previous, incoming)
+    assert merged.compensation_min == 70_000_000
+    assert merged.field_evidence["compensation_min"].status == FieldEvidenceStatus.CONFIRMED
+
+
+def test_merge_never_touches_fields_outside_the_preserved_enrichment_set():
+    """recommendation_grade/mismatches/personalization_note are intentionally recomputed
+    fresh on every collection pass and must always take the incoming value, never the
+    stale previous one."""
+    previous = _minimal_job(personalization_note="예전 메모")
+    incoming = _minimal_job(personalization_note=None)
+    merged = merge_job_for_persistence(previous, incoming)
+    assert merged.personalization_note is None

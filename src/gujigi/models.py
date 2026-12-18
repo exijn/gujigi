@@ -244,3 +244,70 @@ class Job(BaseModel):
                 else EvidenceState.UNVERIFIED
             )
         return self
+
+
+# V2.3 Phase 4: fields a plain rediscovery (an ordinary collector re-crawl, which knows
+# nothing about enrichment) must never be allowed to silently erase just because its own
+# freshly-built Job object leaves them at their default/empty value. Deliberately excludes
+# fields that are intentionally recomputed fresh on every collection pass regardless of
+# prior state (recommendation_grade/mismatches/unresolved/personalization_note/..., which
+# must always reflect current policy/feedback, not a frozen old value) and application_
+# status/application_feedback (already protected by database.Store.job()'s column
+# override, so merging them here would be redundant, not a second layer of safety).
+ENRICHMENT_FIELDS_PRESERVED_ON_SPARSER_REDISCOVERY = (
+    "team_name",
+    "company_industry",
+    "detailed_location",
+    "work_arrangement",
+    "work_hours",
+    "probation_period",
+    "start_date",
+    "internship_duration",
+    "internship_conversion",
+    "compensation_type",
+    "compensation_min",
+    "compensation_max",
+    "compensation_currency",
+    "compensation_period",
+    "benefits",
+    "benefits_posting_specific",
+    "mandatory_qualifications",
+    "preferred_qualifications",
+    "recruitment_process",
+    "enrichment_status",
+    "enrichment_attempted_at",
+    "enrichment_updated_at",
+)
+_EMPTY_FIELD_VALUES = (None, [], "", {}, EnrichmentStatus.PENDING)
+
+
+def merge_job_for_persistence(previous: Job, incoming: Job) -> Job:
+    """Store.save() replaces the entire serialized Job payload on every update. A later,
+    sparser rediscovery -- e.g. an ordinary ATS re-crawl producing a freshly-built Job
+    that has never heard of enrichment fields at all -- must never be allowed to silently
+    erase what Phase 3's enrichment pipeline previously confirmed. The incoming job always
+    wins when it actually carries a value; `previous`'s value survives only for fields
+    `incoming` left at an empty/default value. A genuine conflict (both sides have a
+    different non-empty value and nothing confirms the incoming one) is recorded as
+    CONFLICTING in field_evidence rather than silently resolved either way."""
+    updates: dict = {}
+    field_evidence = dict(incoming.field_evidence)
+    for name, evidence in previous.field_evidence.items():
+        if name not in field_evidence:
+            field_evidence[name] = evidence
+    for key in ENRICHMENT_FIELDS_PRESERVED_ON_SPARSER_REDISCOVERY:
+        old_value = getattr(previous, key)
+        new_value = getattr(incoming, key)
+        if new_value in _EMPTY_FIELD_VALUES and old_value not in _EMPTY_FIELD_VALUES:
+            updates[key] = old_value
+        elif (
+            old_value not in _EMPTY_FIELD_VALUES
+            and new_value not in _EMPTY_FIELD_VALUES
+            and old_value != new_value
+            and field_evidence.get(key, FieldEvidence()).status != FieldEvidenceStatus.CONFIRMED
+        ):
+            field_evidence[key] = field_evidence.get(key, FieldEvidence()).model_copy(
+                update={"status": FieldEvidenceStatus.CONFLICTING}
+            )
+    updates["field_evidence"] = field_evidence
+    return incoming.model_copy(update=updates)

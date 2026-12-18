@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 import aiosqlite
 
 from .geography import REGIONS
-from .models import EvidenceState, Job
+from .models import EvidenceState, Job, merge_job_for_persistence
 from .policy import delivery_priority
 from .schedule import KST
 
@@ -689,12 +689,26 @@ class Store:
                     job_id = cursor.lastrowid
                 else:
                     job_id = current[0][0]
+                    # V2.3 Phase 4: merge rather than wholesale-replace the stored payload
+                    # -- an ordinary rediscovery that knows nothing about enrichment must
+                    # never silently erase what Phase 3 previously confirmed.
+                    existing_rows = await db.execute_fetchall(
+                        "SELECT data FROM jobs WHERE id=?", (job_id,)
+                    )
+                    to_store = job
+                    if existing_rows:
+                        try:
+                            previous = Job.model_validate_json(existing_rows[0][0])
+                        except ValueError:
+                            previous = None
+                        if previous is not None:
+                            to_store = merge_job_for_persistence(previous, job)
                     await db.execute(
                         "UPDATE jobs SET url=?,data=?,status=?,verified_at=?,attempted_at=?,"
                         "evidence_state=? WHERE id=?",
                         (
                             str(job.url),
-                            job.model_dump_json(),
+                            to_store.model_dump_json(),
                             job.status.value,
                             job.verified_at.isoformat(),
                             job.verified_at.isoformat(),

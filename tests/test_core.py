@@ -12,7 +12,7 @@ from gujigi.collectors import AshbyCollector, GreenhouseCollector, LeverCollecto
 from gujigi.database import Store
 from gujigi.discord_ui import posting_embed, safe
 from gujigi.main import run
-from gujigi.models import Category, FieldStatus, Job, MatchState
+from gujigi.models import Category, CompensationType, EnrichmentStatus, FieldStatus, Job, MatchState
 from gujigi.policy import assess_qualification, classify, disqualified, eligible
 from gujigi.schedule import due_today, reminder_offsets
 
@@ -149,6 +149,49 @@ async def test_store(tmp_path):
     )
     assert await store.add(job)
     assert not await store.add(job)
+
+
+@pytest.mark.asyncio
+async def test_save_preserves_enrichment_fields_across_a_sparser_rediscovery(tmp_path):
+    """V2.3 Phase 4: Store.save() must not wholesale-replace the stored Job payload --
+    an ordinary rediscovery (e.g. the same posting re-crawled the next day with a Job
+    object that has never heard of enrichment fields) must not erase what a prior
+    enrichment pass confirmed."""
+    store = Store(tmp_path / "jobs.db")
+    await store.initialize()
+    enriched = Job(
+        company="A",
+        title="Backend",
+        url="https://example.com/job",
+        source="fixture",
+        original_verified=True,
+        verified_at=datetime.now(UTC),
+        benefits=["4대 보험"],
+        mandatory_qualifications=["Kotlin 3년 이상"],
+        compensation_type=CompensationType.FIXED,
+        compensation_min=50_000_000,
+        enrichment_status=EnrichmentStatus.COMPLETE,
+    )
+    job_id, created = await store.save(enriched)
+    assert created
+
+    rediscovered = Job(
+        company="A",
+        title="Backend",
+        url="https://example.com/job",
+        source="fixture",
+        original_verified=True,
+        verified_at=datetime.now(UTC),
+    )
+    saved_id, created_again = await store.save(rediscovered)
+    assert saved_id == job_id
+    assert not created_again
+
+    reloaded = await store.job(job_id)
+    assert reloaded.benefits == ["4대 보험"]
+    assert reloaded.mandatory_qualifications == ["Kotlin 3년 이상"]
+    assert reloaded.compensation_min == 50_000_000
+    assert reloaded.enrichment_status == EnrichmentStatus.COMPLETE
 
 
 @pytest.mark.asyncio
