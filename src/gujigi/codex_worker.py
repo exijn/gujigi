@@ -205,6 +205,90 @@ def _parse_candidates(output: bytes) -> tuple[list[Candidate], int, str]:
     return candidates, web_search_events, diagnostic
 
 
+class Enrichment(BaseModel):
+    """Structured result for a single ENRICH request (V2.3 Phase 3) -- echoes back the
+    identity it actually researched (company/title) so the caller can strictly verify it
+    before merging any field (see enrichment.validate_enrichment_identity); never trust a
+    result whose echoed identity doesn't match the job being enriched."""
+
+    matched: bool
+    company: str | None = Field(default=None, max_length=160)
+    title: str | None = Field(default=None, max_length=200)
+    detailed_location: str | None = Field(default=None, max_length=160)
+    work_arrangement: str | None = Field(default=None, max_length=60)
+    work_hours: str | None = Field(default=None, max_length=120)
+    salary_text: str | None = Field(default=None, max_length=200)
+    benefits: list[str] = Field(default_factory=list, max_length=20)
+    mandatory_qualifications: list[str] = Field(default_factory=list, max_length=20)
+    preferred_qualifications: list[str] = Field(default_factory=list, max_length=20)
+    recruitment_process: list[str] = Field(default_factory=list, max_length=15)
+
+
+ENRICHMENT_PROPERTIES = {
+    "matched": {"type": "boolean"},
+    "company": {"type": ["string", "null"]},
+    "title": {"type": ["string", "null"]},
+    "detailed_location": {"type": ["string", "null"]},
+    "work_arrangement": {"type": ["string", "null"]},
+    "work_hours": {"type": ["string", "null"]},
+    "salary_text": {"type": ["string", "null"]},
+    "benefits": {"type": "array", "items": {"type": "string"}},
+    "mandatory_qualifications": {"type": "array", "items": {"type": "string"}},
+    "preferred_qualifications": {"type": "array", "items": {"type": "string"}},
+    "recruitment_process": {"type": "array", "items": {"type": "string"}},
+}
+ENRICHMENT_SCHEMA = {
+    "type": "object",
+    "properties": ENRICHMENT_PROPERTIES,
+    # Same strict-mode requirement as SCHEMA above: every property key must be listed in
+    # `required` when additionalProperties is false.
+    "required": list(ENRICHMENT_PROPERTIES.keys()),
+    "additionalProperties": False,
+}
+ENRICHMENT_TIMEOUT = 150
+
+
+def _classify_nonzero_exit(output: bytes, stderr_tail: str, returncode: int) -> tuple[str, str]:
+    """Shared between discover() and enrich(): both streams feed classification -- codex
+    sometimes reports the same condition only on stderr (e.g. CLI-level auth/usage errors)
+    while stdout stays empty or holds an unrelated partial JSON fragment."""
+    lower = (output.decode("utf-8", errors="ignore") + "\n" + stderr_tail).casefold()
+    if any(term in lower for term in ("usage limit", "quota exceeded")):
+        return "USAGE_LIMITED", sanitize_diagnostic(stderr_tail)
+    if "rate limit" in lower:
+        return "USAGE_LIMITED", sanitize_diagnostic(stderr_tail or "rate limited")
+    if any(term in lower for term in ("not logged in", "authentication required", "please log in")):
+        return "AUTH_REQUIRED", sanitize_diagnostic(stderr_tail)
+    if "interrupt" in lower or "sigterm" in lower or "sigint" in lower:
+        return "FAILED", sanitize_diagnostic(stderr_tail or "interrupted execution")
+    reason = stderr_tail or f"codex exited with code {returncode}"
+    return "FAILED", sanitize_diagnostic(reason)
+
+
+def _parse_enrichment(output: bytes) -> tuple[Enrichment | None, str]:
+    messages = []
+    skipped_lines = 0
+    for line in output.splitlines():
+        if not line.strip():
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            skipped_lines += 1
+            continue
+        if (
+            event.get("type") == "item.completed"
+            and event.get("item", {}).get("type") == "agent_message"
+        ):
+            messages.append(event["item"].get("text", ""))
+    if not messages:
+        return None, f"no complete agent message in output ({skipped_lines} unparseable line(s))"
+    try:
+        return Enrichment.model_validate_json(messages[-1]), ""
+    except ValidationError as exc:
+        return None, f"final message was not valid enrichment JSON: {type(exc).__name__}"
+
+
 async def stop_process(process, wait_timeout: float = 5) -> None:
     if process.returncode is not None:
         return
@@ -377,24 +461,102 @@ async def discover(
         output = bytes(buffer)
         stderr_tail = stderr_buffer.decode("utf-8", errors="ignore")
         if process.returncode != 0:
-            # Both streams feed classification -- codex sometimes reports the same
-            # condition only on stderr (e.g. CLI-level auth/usage errors) while stdout
-            # stays empty or holds an unrelated partial JSON fragment.
-            lower = (output.decode("utf-8", errors="ignore") + "\n" + stderr_tail).casefold()
-            if any(term in lower for term in ("usage limit", "quota exceeded")):
-                return "USAGE_LIMITED", [], 0, sanitize_diagnostic(stderr_tail)
-            if "rate limit" in lower:
-                return "USAGE_LIMITED", [], 0, sanitize_diagnostic(stderr_tail or "rate limited")
-            if any(
-                term in lower
-                for term in ("not logged in", "authentication required", "please log in")
-            ):
-                return "AUTH_REQUIRED", [], 0, sanitize_diagnostic(stderr_tail)
-            if "interrupt" in lower or "sigterm" in lower or "sigint" in lower:
-                return "FAILED", [], 0, sanitize_diagnostic(stderr_tail or "interrupted execution")
-            reason = stderr_tail or f"codex exited with code {process.returncode}"
-            return "FAILED", [], 0, sanitize_diagnostic(reason)
+            status, diagnostic = _classify_nonzero_exit(output, stderr_tail, process.returncode)
+            return status, [], 0, diagnostic
         candidates, web_search_events, diagnostic = _parse_candidates(output)
         if not candidates and diagnostic:
             return "INVALID", [], web_search_events, sanitize_diagnostic(diagnostic)
         return "SUCCESS", candidates[: plan["max_candidates"]], web_search_events, diagnostic
+
+
+async def enrich(
+    auth_directory: Path,
+    *,
+    target_url: str,
+    target_company: str,
+    target_title: str,
+    timeout: int = ENRICHMENT_TIMEOUT,
+) -> tuple[str, Enrichment | None, str]:
+    """Bounded single-posting research pass (V2.3 Phase 3), separate from discover()'s
+    broad multi-candidate search. Reuses the same subprocess/stream-draining machinery
+    (bounded_output/_drain_stderr/stop_process) and the same isolated auth directory, but
+    asks Codex about exactly one already-known posting and requires it to echo back the
+    identity it found so the caller can verify a match before trusting anything else in
+    the result -- never merge a different company's/job's information in.
+    """
+    auth_directory = auth_directory.resolve()
+    if not auth_directory.is_dir() or not (auth_directory / "auth.json").is_file():
+        return "AUTH_REQUIRED", None, ""
+    executable = shutil.which("codex")
+    if executable is None:
+        return "WORKER_UNAVAILABLE", None, ""
+    timeout = min(timeout, HARD_TIMEOUT_CEILING)
+    with tempfile.TemporaryDirectory(prefix="gujigi-codex-enrich-") as directory:
+        workspace = Path(directory)
+        schema = workspace / "schema.json"
+        schema.write_text(json.dumps(ENRICHMENT_SCHEMA), encoding="utf-8")
+        prompt = (
+            "다음 채용공고 한 건에 대해서만 공개된 원문 정보를 확인하세요. 반드시 아래 URL이 실제로 "
+            "열리고 회사명·공고 제목이 모두 일치하는 경우에만 정보를 반환하세요. 다른 회사나 다른 "
+            "공고의 정보를 섞어서는 안 됩니다. 일치하는 공고를 확인하지 못하면 matched를 false로 "
+            "반환하고 다른 필드는 모두 비워두세요. 원문에 명시되지 않은 내용은 추측하지 말고 "
+            "비워두세요.\n"
+            f"URL: {target_url}\n회사명: {target_company}\n공고 제목: {target_title}\n"
+            "다음 항목을 원문에서 확인되는 범위까지만 반환하세요: 상세 근무 위치, 근무 형태"
+            "(재택/하이브리드/상주), 근무 시간, 급여 관련 원문 문구, 복리후생 목록, 필수 자격요건 "
+            "목록, 우대 자격요건 목록, 채용 절차 단계 목록."
+        )
+        environment = {
+            "CODEX_HOME": str(auth_directory),
+            "PATH": os.environ.get("PATH", ""),
+            "SYSTEMROOT": os.environ.get("SYSTEMROOT", ""),
+            "TEMP": str(workspace),
+            "TMP": str(workspace),
+        }
+        process = await asyncio.create_subprocess_exec(
+            executable,
+            "--search",
+            "exec",
+            "--ephemeral",
+            "--sandbox",
+            "read-only",
+            "--skip-git-repo-check",
+            "--output-schema",
+            str(schema),
+            "--json",
+            "-C",
+            str(workspace),
+            prompt,
+            cwd=workspace,
+            env=environment,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        buffer = bytearray()
+        stderr_buffer = bytearray()
+
+        async def _consume_both():
+            await asyncio.gather(
+                bounded_output(process, buffer), _drain_stderr(process, stderr_buffer)
+            )
+            await process.wait()
+
+        try:
+            await asyncio.wait_for(_consume_both(), timeout)
+        except TimeoutError:
+            await stop_process(process)
+            return "TIMEOUT", None, sanitize_diagnostic(f"timed out after {timeout}s")
+        except ValueError:
+            await stop_process(process)
+            return "INVALID", None, "codex output exceeded the size limit before completion"
+        output = bytes(buffer)
+        stderr_tail = stderr_buffer.decode("utf-8", errors="ignore")
+        if process.returncode != 0:
+            status, diagnostic = _classify_nonzero_exit(output, stderr_tail, process.returncode)
+            return status, None, diagnostic
+        enrichment, diagnostic = _parse_enrichment(output)
+        if enrichment is None:
+            return "INVALID", None, sanitize_diagnostic(diagnostic)
+        if not enrichment.matched:
+            return "SOURCE_UNAVAILABLE", None, "codex could not confirm a matching posting"
+        return "SUCCESS", enrichment, ""

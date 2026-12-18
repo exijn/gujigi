@@ -10,7 +10,7 @@ from uuid import UUID, uuid4
 
 from pydantic import BaseModel, Field
 
-from .codex_worker import Candidate, discover
+from .codex_worker import Candidate, Enrichment, discover, enrich
 
 JOB_FILE = re.compile(r"^[0-9a-f]{32}\.json$")
 logger = logging.getLogger(__name__)
@@ -22,6 +22,7 @@ MAX_RESULT_BYTES = 480_000
 
 class Request(BaseModel):
     id: UUID
+    kind: str = Field(default="DISCOVER", pattern=r"^(DISCOVER|ENRICH)$")
     expanded: bool = False
     deep: bool = False
     keywords: list[str] = Field(default_factory=list, max_length=30)
@@ -29,15 +30,20 @@ class Request(BaseModel):
     exclude_companies: list[str] = Field(default_factory=list, max_length=40)
     region_weights: tuple[int, int, int, int, int] | None = None
     avoid_platforms: list[str] = Field(default_factory=list, max_length=10)
+    # Only used when kind == "ENRICH" -- a single posting's identity to research.
+    target_url: str = Field(default="", max_length=2000)
+    target_company: str = Field(default="", max_length=160)
+    target_title: str = Field(default="", max_length=200)
 
 
 class Result(BaseModel):
     id: UUID
     status: str = Field(
         pattern=r"^(SUCCESS|PARTIAL_SUCCESS|AUTH_REQUIRED|USAGE_LIMITED|"
-        r"WORKER_UNAVAILABLE|TIMEOUT|FAILED|INVALID)$"
+        r"WORKER_UNAVAILABLE|TIMEOUT|FAILED|INVALID|SOURCE_UNAVAILABLE)$"
     )
-    candidates: list[Candidate] = Field(max_length=160)
+    candidates: list[Candidate] = Field(default_factory=list, max_length=160)
+    enrichment: Enrichment | None = None
     duration_seconds: float = 0.0
     reason: str = ""
     web_search_events: int = 0
@@ -189,6 +195,46 @@ async def submit(
         result_path.unlink(missing_ok=True)
 
 
+async def submit_enrichment(
+    root: Path,
+    *,
+    target_url: str,
+    target_company: str,
+    target_title: str,
+    timeout: float = 150,
+) -> Result:
+    """Same bounded file-exchange contract as submit(), but for a single-posting ENRICH
+    request (V2.3 Phase 3) instead of a broad DISCOVER search."""
+    requests, results = spool_paths(root)
+    request = Request(
+        id=uuid4(),
+        kind="ENRICH",
+        target_url=target_url[:2000],
+        target_company=target_company[:160],
+        target_title=target_title[:200],
+    )
+    request_path = requests / f"{request.id.hex}.json"
+    result_path = results / f"{request.id.hex}.json"
+    publish(request_path, request.model_dump_json())
+    deadline = time.monotonic() + timeout
+    try:
+        while time.monotonic() < deadline:
+            if result_path.is_symlink():
+                raise ValueError("worker result is a symlink")
+            if result_path.is_file():
+                if result_path.stat().st_size > MAX_RESULT_BYTES:
+                    raise ValueError("worker result too large")
+                result = Result.model_validate_json(result_path.read_text(encoding="utf-8"))
+                if result.id != request.id:
+                    raise ValueError("worker result ID mismatch")
+                return result
+            await asyncio.sleep(0.2)
+        return Result(id=request.id, status="TIMEOUT")
+    finally:
+        request_path.unlink(missing_ok=True)
+        result_path.unlink(missing_ok=True)
+
+
 async def process_once(root: Path, auth_directory: Path) -> int:
     requests, results = spool_paths(root)
     processed = 0
@@ -204,24 +250,44 @@ async def process_once(root: Path, auth_directory: Path) -> int:
         target = results / path.name
         if target.exists():
             continue
-        try:
-            started = time.monotonic()
-            status, candidates, web_search_events, diagnostic = await discover(
-                auth_directory,
-                expanded=request.expanded,
-                deep=request.deep,
-                keywords=request.keywords,
-                mode=request.mode,
-                exclude_companies=request.exclude_companies,
-                region_weights=request.region_weights,
-                avoid_platforms=request.avoid_platforms,
-            )
-        except Exception as exc:  # noqa: BLE001 - worker failure becomes a recorded result
-            status, candidates, web_search_events, diagnostic = "FAILED", [], 0, type(exc).__name__
+        started = time.monotonic()
+        candidates: list[Candidate] = []
+        enrichment: Enrichment | None = None
+        web_search_events = 0
+        if request.kind == "ENRICH":
+            try:
+                status, enrichment, diagnostic = await enrich(
+                    auth_directory,
+                    target_url=request.target_url,
+                    target_company=request.target_company,
+                    target_title=request.target_title,
+                )
+            except Exception as exc:  # noqa: BLE001 - worker failure becomes a recorded result
+                status, enrichment, diagnostic = "FAILED", None, type(exc).__name__
+        else:
+            try:
+                status, candidates, web_search_events, diagnostic = await discover(
+                    auth_directory,
+                    expanded=request.expanded,
+                    deep=request.deep,
+                    keywords=request.keywords,
+                    mode=request.mode,
+                    exclude_companies=request.exclude_companies,
+                    region_weights=request.region_weights,
+                    avoid_platforms=request.avoid_platforms,
+                )
+            except Exception as exc:  # noqa: BLE001 - worker failure becomes a recorded result
+                status, candidates, web_search_events, diagnostic = (
+                    "FAILED",
+                    [],
+                    0,
+                    type(exc).__name__,
+                )
         result = Result(
             id=request.id,
             status=status,
             candidates=candidates,
+            enrichment=enrichment,
             duration_seconds=round(time.monotonic() - started, 2),
             reason=diagnostic or (status if status != "SUCCESS" else ""),
             web_search_events=web_search_events,
@@ -241,7 +307,9 @@ async def process_once(root: Path, auth_directory: Path) -> int:
             publish(target, fitted.model_dump_json(), limit=MAX_RESULT_BYTES)
         logger.info(
             "Codex %s finished: %s in %.2fs",
-            "expanded" if request.expanded else "baseline",
+            request.kind
+            if request.kind == "ENRICH"
+            else ("expanded" if request.expanded else "baseline"),
             result.status,
             result.duration_seconds,
         )

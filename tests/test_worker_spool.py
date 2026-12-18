@@ -2,6 +2,7 @@ import asyncio
 import json
 import os
 import time
+from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -11,6 +12,7 @@ from gujigi.codex_worker import (
     Candidate,
     _drain_stderr,
     discover,
+    enrich,
     sanitize_diagnostic,
     stop_process,
 )
@@ -24,6 +26,7 @@ from gujigi.worker_spool import (
     publish,
     spool_paths,
     submit,
+    submit_enrichment,
 )
 
 
@@ -57,6 +60,49 @@ async def test_worker_result_id_and_size_are_checked(tmp_path):
         await task
     assert request.id.hex in request_path.name
     assert list(requests.iterdir()) == []
+
+
+@pytest.mark.asyncio
+async def test_process_once_dispatches_enrich_requests_to_enrich_not_discover(
+    monkeypatch, tmp_path
+):
+    """V2.3 Phase 3: process_once must route kind="ENRICH" requests to enrich(), never to
+    discover() (which would silently ignore the single-posting target and return
+    unrelated broad-search candidates instead)."""
+    auth = tmp_path / "dedicated-auth"
+    auth.mkdir()
+    (auth / "auth.json").write_text("{}", encoding="utf-8")
+
+    async def fake_discover(*_args, **_kwargs):
+        raise AssertionError("discover() must not be called for an ENRICH request")
+
+    async def fake_enrich(_auth_directory, *, target_url, target_company, target_title, **_kw):
+        assert target_url == "https://example.com/jobs/1"
+        assert target_company == "Example"
+        assert target_title == "Backend Engineer"
+        from gujigi.codex_worker import Enrichment
+
+        return "SUCCESS", Enrichment(matched=True, company="Example", title="Backend Engineer"), ""
+
+    monkeypatch.setattr("gujigi.worker_spool.discover", fake_discover)
+    monkeypatch.setattr("gujigi.worker_spool.enrich", fake_enrich)
+    root = tmp_path / "spool"
+    task = asyncio.create_task(
+        submit_enrichment(
+            root,
+            target_url="https://example.com/jobs/1",
+            target_company="Example",
+            target_title="Backend Engineer",
+            timeout=2,
+        )
+    )
+    await asyncio.sleep(0.05)
+    assert await process_once(root, auth) == 1
+    result = await task
+    assert result.status == "SUCCESS"
+    assert result.enrichment is not None
+    assert result.enrichment.matched is True
+    assert result.candidates == []
 
 
 @pytest.mark.asyncio
@@ -520,6 +566,103 @@ async def test_process_once_preserves_large_valid_batch_instead_of_discarding_it
     result = Result.model_validate_json(result_path.read_text(encoding="utf-8"))
     assert result.status == "SUCCESS"
     assert len(result.candidates) == len(many_candidates)
+
+
+@pytest.mark.asyncio
+async def test_enrich_returns_matched_enrichment_and_isolates_secrets(monkeypatch, tmp_path):
+    auth = tmp_path / "dedicated-auth"
+    auth.mkdir()
+    (auth / "auth.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("DISCORD_BOT_TOKEN", "must-not-enter-worker")
+    monkeypatch.setattr("gujigi.codex_worker.shutil.which", lambda _: "codex")
+    captured = {}
+
+    async def start(*args, **kwargs):
+        captured.update(kwargs)
+        captured["args"] = args
+        stream = asyncio.StreamReader()
+        event = {
+            "type": "item.completed",
+            "item": {
+                "type": "agent_message",
+                "text": json.dumps(
+                    {
+                        "matched": True,
+                        "company": "Example",
+                        "title": "Backend Engineer",
+                        "work_arrangement": "Hybrid",
+                        "benefits": ["Health insurance"],
+                    }
+                ),
+            },
+        }
+        stream.feed_data((json.dumps(event) + "\n").encode())
+        stream.feed_eof()
+
+        async def wait():
+            return 0
+
+        return SimpleNamespace(stdout=stream, wait=wait, returncode=0)
+
+    monkeypatch.setattr("gujigi.codex_worker.asyncio.create_subprocess_exec", start)
+    status, enrichment, diagnostic = await enrich(
+        auth,
+        target_url="https://job-boards.greenhouse.io/example/jobs/1",
+        target_company="Example",
+        target_title="Backend Engineer",
+    )
+    assert status == "SUCCESS"
+    assert diagnostic == ""
+    assert enrichment is not None
+    assert enrichment.matched is True
+    assert enrichment.benefits == ["Health insurance"]
+    assert "DISCORD_BOT_TOKEN" not in captured["env"]
+    assert "read-only" in captured["args"]
+    assert "https://job-boards.greenhouse.io/example/jobs/1" in captured["args"][-1]
+    assert "Example" in captured["args"][-1]
+
+
+@pytest.mark.asyncio
+async def test_enrich_reports_source_unavailable_when_codex_cannot_confirm_a_match(
+    monkeypatch, tmp_path
+):
+    auth = tmp_path / "dedicated-auth"
+    auth.mkdir()
+    (auth / "auth.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr("gujigi.codex_worker.shutil.which", lambda _: "codex")
+
+    async def start(*args, **kwargs):
+        stream = asyncio.StreamReader()
+        event = {
+            "type": "item.completed",
+            "item": {"type": "agent_message", "text": json.dumps({"matched": False})},
+        }
+        stream.feed_data((json.dumps(event) + "\n").encode())
+        stream.feed_eof()
+
+        async def wait():
+            return 0
+
+        return SimpleNamespace(stdout=stream, wait=wait, returncode=0)
+
+    monkeypatch.setattr("gujigi.codex_worker.asyncio.create_subprocess_exec", start)
+    status, enrichment, _diagnostic = await enrich(
+        auth, target_url="https://example.com/jobs/1", target_company="X", target_title="Y"
+    )
+    assert status == "SOURCE_UNAVAILABLE"
+    assert enrichment is None
+
+
+@pytest.mark.asyncio
+async def test_enrich_requires_auth_directory():
+    status, enrichment, _diagnostic = await enrich(
+        Path("/no/such/auth"),
+        target_url="https://example.com/jobs/1",
+        target_company="X",
+        target_title="Y",
+    )
+    assert status == "AUTH_REQUIRED"
+    assert enrichment is None
 
 
 def test_structured_output_schema_satisfies_strict_mode_requirements():
