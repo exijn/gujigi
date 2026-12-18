@@ -7,7 +7,13 @@ from uuid import uuid4
 
 import pytest
 
-from gujigi.codex_worker import Candidate, discover, stop_process
+from gujigi.codex_worker import (
+    Candidate,
+    _drain_stderr,
+    discover,
+    sanitize_diagnostic,
+    stop_process,
+)
 from gujigi.worker_spool import (
     MAX_RESULT_BYTES,
     Request,
@@ -186,11 +192,147 @@ async def test_codex_timeout_salvages_candidates_already_received(monkeypatch, t
 
     monkeypatch.setattr("gujigi.codex_worker.asyncio.create_subprocess_exec", start)
     status, candidates, _web_search_events, diagnostic = await discover(auth, timeout=0.05)
-    assert status == "SUCCESS"
+    # V2.2 Phase 1: a timeout-salvage is PARTIAL_SUCCESS, never plain SUCCESS -- the run
+    # still did not complete as planned even though some output is genuinely usable.
+    assert status == "PARTIAL_SUCCESS"
     assert len(candidates) == 1
     assert candidates[0].company == "Example"
     assert "salvaged" in diagnostic
     assert stopped.is_set()
+
+
+@pytest.mark.asyncio
+async def test_codex_concurrent_stderr_drain_prevents_stdout_deadlock(monkeypatch, tmp_path):
+    """Phase 1 (V2.2): the previous implementation fully drained stdout, then waited for
+    process exit, before ever touching stderr. A real codex process that writes enough
+    stderr to fill the OS pipe buffer before anyone reads it would block on that write
+    and never produce the stdout this code is waiting for -- a genuine deadlock, not
+    just a slow path. This fake process models exactly that dependency: stdout only
+    "arrives" once stderr has actually been read, so a regression to sequential
+    (stdout-then-stderr) draining would hang here until the outer wait_for below times
+    out; the concurrent fix completes almost immediately."""
+    auth = tmp_path / "dedicated-auth"
+    auth.mkdir()
+    (auth / "auth.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr("gujigi.codex_worker.shutil.which", lambda _: "codex")
+
+    event = {
+        "type": "item.completed",
+        "item": {"type": "agent_message", "text": json.dumps({"candidates": []})},
+    }
+    stdout_bytes = (json.dumps(event) + "\n").encode()
+    stderr_drained = asyncio.Event()
+
+    class GatedStdout:
+        def __init__(self):
+            self._sent = False
+
+        async def read(self, _n):
+            if not self._sent:
+                await stderr_drained.wait()
+                self._sent = True
+                return stdout_bytes
+            return b""
+
+    class GatingStderr:
+        def __init__(self):
+            self._sent = False
+
+        async def read(self, _n):
+            if not self._sent:
+                self._sent = True
+                stderr_drained.set()
+                return b"x" * 70_000  # larger than a typical OS pipe buffer
+            return b""
+
+    class Process:
+        returncode = 0
+        stdout = GatedStdout()
+        stderr = GatingStderr()
+
+        async def wait(self):
+            return None
+
+    async def start(*args, **kwargs):
+        return Process()
+
+    monkeypatch.setattr("gujigi.codex_worker.asyncio.create_subprocess_exec", start)
+    status, candidates, _events, _diagnostic = await asyncio.wait_for(
+        discover(auth, timeout=5), timeout=2
+    )
+    assert status == "SUCCESS"
+    assert candidates == []
+
+
+@pytest.mark.asyncio
+async def test_drain_stderr_retains_only_the_tail_regardless_of_total_size():
+    """Bounded memory for stderr specifically: keep draining past the retained-diagnostic
+    limit instead of stopping (which would risk the same deadlock) or growing unbounded."""
+    chunks = [b"a" * 10_000, b"b" * 10_000, b"END_MARKER"]
+
+    class Stream:
+        async def read(self, _n):
+            return chunks.pop(0) if chunks else b""
+
+    process = SimpleNamespace(stderr=Stream())
+    buffer = bytearray()
+    await _drain_stderr(process, buffer, retain_limit=20)
+    assert len(buffer) == 20
+    assert bytes(buffer).endswith(b"END_MARKER")
+
+
+@pytest.mark.asyncio
+async def test_drain_stderr_is_a_no_op_when_process_has_no_stderr_stream():
+    process = SimpleNamespace()  # no .stderr at all -- some test fakes omit it
+    buffer = bytearray()
+    await _drain_stderr(process, buffer)
+    assert buffer == bytearray()
+
+
+def test_sanitize_diagnostic_redacts_credentials_and_private_paths():
+    text = (
+        "Authorization: Bearer sk-abcdefghijklmnopqrstuvwxyz failed; "
+        "path /home/user/.codex/auth.json unreadable"
+    )
+    sanitized = sanitize_diagnostic(text)
+    assert "sk-abcdefghijklmnopqrstuvwxyz" not in sanitized
+    assert "/home/user/.codex" not in sanitized
+    assert "unreadable" in sanitized  # the non-sensitive part is preserved
+
+
+def test_sanitize_diagnostic_passes_through_ordinary_error_text():
+    sanitized = sanitize_diagnostic("invalid_json_schema: 'required' must list every property")
+    assert sanitized == "invalid_json_schema: 'required' must list every property"
+
+
+@pytest.mark.asyncio
+async def test_codex_nonzero_exit_classification_uses_stderr_when_stdout_is_empty(
+    monkeypatch, tmp_path
+):
+    """Phase 1 (V2.2): some real codex failures (CLI-level auth/usage errors) only ever
+    appear on stderr, with stdout empty or holding an unrelated partial fragment."""
+    auth = tmp_path / "dedicated-auth"
+    auth.mkdir()
+    (auth / "auth.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr("gujigi.codex_worker.shutil.which", lambda _: "codex")
+
+    async def start(*args, **kwargs):
+        stdout = asyncio.StreamReader()
+        stdout.feed_eof()
+        stderr = asyncio.StreamReader()
+        stderr.feed_data(b"Error: usage limit reached for this account\n")
+        stderr.feed_eof()
+
+        async def wait():
+            return 1
+
+        return SimpleNamespace(stdout=stdout, stderr=stderr, wait=wait, returncode=1)
+
+    monkeypatch.setattr("gujigi.codex_worker.asyncio.create_subprocess_exec", start)
+    status, candidates, _events, diagnostic = await discover(auth)
+    assert status == "USAGE_LIMITED"
+    assert candidates == []
+    assert "usage limit" in diagnostic.casefold()
 
 
 @pytest.mark.asyncio

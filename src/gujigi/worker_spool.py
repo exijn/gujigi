@@ -34,7 +34,8 @@ class Request(BaseModel):
 class Result(BaseModel):
     id: UUID
     status: str = Field(
-        pattern=r"^(SUCCESS|AUTH_REQUIRED|USAGE_LIMITED|WORKER_UNAVAILABLE|TIMEOUT|FAILED|INVALID)$"
+        pattern=r"^(SUCCESS|PARTIAL_SUCCESS|AUTH_REQUIRED|USAGE_LIMITED|"
+        r"WORKER_UNAVAILABLE|TIMEOUT|FAILED|INVALID)$"
     )
     candidates: list[Candidate] = Field(max_length=160)
     duration_seconds: float = 0.0

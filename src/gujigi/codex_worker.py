@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import re
 import shutil
 import tempfile
 from datetime import datetime
@@ -111,12 +112,50 @@ async def bounded_output(process, buffer: bytearray, limit: int = 512_000) -> No
     object) so that if this coroutine is cancelled partway through (e.g. by an enclosing
     asyncio.wait_for timeout), whatever was read before cancellation is still visible to
     the caller -- the buffer object survives even though this coroutine's own local
-    state does not. This is what makes partial-output salvage possible on TIMEOUT."""
+    state does not. This is what makes partial-output salvage possible on TIMEOUT.
+
+    Does NOT wait for the process to exit -- the caller is responsible for draining
+    stderr concurrently with this (see _drain_stderr/discover) and only awaiting
+    process.wait() once both pipes are being read. Waiting here, sequentially after
+    stdout alone, is exactly the deadlock this fixes: if codex writes enough stderr to
+    fill the OS pipe buffer before anyone reads it, the child blocks on that write and
+    never produces the stdout EOF this loop is waiting for."""
     while chunk := await process.stdout.read(65536):
         if len(buffer) + len(chunk) > limit:
             raise ValueError("Codex output exceeded limit")
         buffer.extend(chunk)
-    await process.wait()
+
+
+async def _drain_stderr(process, buffer: bytearray, retain_limit: int = 4096) -> None:
+    """Drains stderr to completion regardless of its total size, so the child process
+    can never block on a full stderr pipe buffer -- only the last `retain_limit` bytes
+    are kept (for diagnostics); everything earlier is read and discarded, never causing
+    an unbounded-memory risk the way simply accumulating all of it would."""
+    stream = getattr(process, "stderr", None)
+    if stream is None:
+        return
+    while chunk := await stream.read(65536):
+        buffer.extend(chunk)
+        if len(buffer) > retain_limit:
+            del buffer[: len(buffer) - retain_limit]
+
+
+# Redacts likely credentials/tokens/private paths from subprocess diagnostics before
+# they are ever persisted to the database or shown in Discord -- codex's own stderr is
+# untrusted output and may echo environment details we never intend to display.
+_SENSITIVE_DIAGNOSTIC_PATTERNS = (
+    re.compile(r"(?i)\b(authorization|bearer|api[-_]?key|secret|password)\b\s*[:=]\s*\S+"),
+    re.compile(r"\bsk-[A-Za-z0-9_-]{10,}\b"),
+    re.compile(r"(?i)[A-Za-z]:\\(?:[^\s\"']*\\)*(?:auth|\.codex|codex-home)[^\s\"']*"),
+    re.compile(r"(?i)/(?:[^\s\"']*/)*(?:auth|\.codex|codex-home)[^\s\"']*"),
+)
+
+
+def sanitize_diagnostic(text: str, limit: int = 500) -> str:
+    sanitized = text
+    for pattern in _SENSITIVE_DIAGNOSTIC_PATTERNS:
+        sanitized = pattern.sub("[redacted]", sanitized)
+    return sanitized.strip()[-limit:]
 
 
 def _parse_candidates(output: bytes) -> tuple[list[Candidate], int, str]:
@@ -291,50 +330,69 @@ async def discover(
             stderr=asyncio.subprocess.PIPE,
         )
         buffer = bytearray()
+        stderr_buffer = bytearray()
+
+        async def _consume_both():
+            # Concurrent, not sequential: codex can block mid-run writing to stderr if
+            # nothing is draining it while we wait on stdout alone (the actual deadlock
+            # this replaces). Both streams are read in parallel and only then do we wait
+            # for the process to actually exit.
+            await asyncio.gather(
+                bounded_output(process, buffer), _drain_stderr(process, stderr_buffer)
+            )
+            await process.wait()
+
         try:
-            await asyncio.wait_for(bounded_output(process, buffer), timeout)
+            await asyncio.wait_for(_consume_both(), timeout)
         except TimeoutError:
             await stop_process(process)
             # Salvage whatever complete, valid lines/candidates arrived before the
             # timeout instead of discarding all of it (V1 defect: timeout always
             # returned zero candidates even when most of the output had already
             # arrived) -- bounded_output wrote directly into `buffer`, so it survived
-            # the cancellation above.
+            # the cancellation above. Reported as PARTIAL_SUCCESS, never plain SUCCESS --
+            # the run still did not complete as planned, even though some of its output
+            # is genuinely usable.
             candidates, web_search_events, parse_diagnostic = _parse_candidates(bytes(buffer))
             if candidates:
                 reason = (
                     f"timed out after {timeout}s; salvaged {len(candidates)} candidate(s) "
                     "from partial output received before the timeout"
                 )
-                return "SUCCESS", candidates[: plan["max_candidates"]], web_search_events, reason
+                return (
+                    "PARTIAL_SUCCESS",
+                    candidates[: plan["max_candidates"]],
+                    web_search_events,
+                    reason,
+                )
             reason = f"timed out after {timeout}s; " + (
                 parse_diagnostic or "no output received before the timeout"
             )
-            return "TIMEOUT", [], web_search_events, reason
+            return "TIMEOUT", [], web_search_events, sanitize_diagnostic(reason)
         except ValueError:
             await stop_process(process)
             return "INVALID", [], 0, "codex output exceeded the size limit before completion"
         output = bytes(buffer)
-        stderr_stream = getattr(process, "stderr", None)
-        stderr_tail = ""
-        if stderr_stream is not None:
-            try:
-                stderr_tail = (
-                    (await stderr_stream.read(4096)).decode("utf-8", errors="ignore").strip()[-500:]
-                )
-            except (OSError, ValueError):
-                pass
+        stderr_tail = stderr_buffer.decode("utf-8", errors="ignore")
         if process.returncode != 0:
-            lower = output.decode("utf-8", errors="ignore").casefold()
-            if any(term in lower for term in ("usage limit", "rate limit", "quota exceeded")):
-                return "USAGE_LIMITED", [], 0, stderr_tail
+            # Both streams feed classification -- codex sometimes reports the same
+            # condition only on stderr (e.g. CLI-level auth/usage errors) while stdout
+            # stays empty or holds an unrelated partial JSON fragment.
+            lower = (output.decode("utf-8", errors="ignore") + "\n" + stderr_tail).casefold()
+            if any(term in lower for term in ("usage limit", "quota exceeded")):
+                return "USAGE_LIMITED", [], 0, sanitize_diagnostic(stderr_tail)
+            if "rate limit" in lower:
+                return "USAGE_LIMITED", [], 0, sanitize_diagnostic(stderr_tail or "rate limited")
             if any(
                 term in lower
                 for term in ("not logged in", "authentication required", "please log in")
             ):
-                return "AUTH_REQUIRED", [], 0, stderr_tail
-            return "FAILED", [], 0, stderr_tail or f"codex exited with code {process.returncode}"
+                return "AUTH_REQUIRED", [], 0, sanitize_diagnostic(stderr_tail)
+            if "interrupt" in lower or "sigterm" in lower or "sigint" in lower:
+                return "FAILED", [], 0, sanitize_diagnostic(stderr_tail or "interrupted execution")
+            reason = stderr_tail or f"codex exited with code {process.returncode}"
+            return "FAILED", [], 0, sanitize_diagnostic(reason)
         candidates, web_search_events, diagnostic = _parse_candidates(output)
         if not candidates and diagnostic:
-            return "INVALID", [], web_search_events, diagnostic
+            return "INVALID", [], web_search_events, sanitize_diagnostic(diagnostic)
         return "SUCCESS", candidates[: plan["max_candidates"]], web_search_events, diagnostic
