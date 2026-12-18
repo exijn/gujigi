@@ -414,26 +414,38 @@ IMMEDIATE_START = re.compile(
     re.IGNORECASE,
 )
 # Internships/seasonal roles are the one case the owner's profile already has a concrete,
-# dated availability window for (OWNER.winter_onsite_start/end) -- a weak positive signal,
-# not a guarantee this specific posting's dates line up.
+# dated availability window for (OWNER.winter_onsite_start/end) -- but the category
+# alone is not evidence the posting's actual dates fall inside it (V2.2 Phase 6: do not
+# assume compatibility merely because something is labelled an internship).
 SEASONAL_OR_INTERN = re.compile(
     r"\uc778\ud134|\ubc29\ud559|\uacc4\uc808\ud559\uae30", re.IGNORECASE
+)
+# Explicit evidence the posting's own text mentions a window that could plausibly
+# overlap the owner's winter availability (2027-01-09 ~ 2027-02-28) -- a plain "\uc778\ud134"
+# keyword with no date/duration mention is not enough on its own.
+WINTER_WINDOW_MENTION = re.compile(
+    r"1\s*\uc6d4|2\s*\uc6d4|\uaca8\uc6b8\s*\ubc29\ud559|\ub3d9\uacc4\s*\ubc29\ud559|1\s*[-~]\s*2\s*\uc6d4",
+    re.IGNORECASE,
 )
 
 
 def _availability_match(job: Job) -> tuple[MatchState, str | None]:
-    """Phase 6 (V2.1): availability fit is kept independent of technical/qualification
-    fit -- it answers "can the owner actually start when this posting needs them", not
-    "is the owner qualified". Never downgrades the overall grade (see assess_qualification
-    -- grade is computed before this is folded in); it is surfaced as its own labelled
-    mismatch so the owner can judge timing for themself, consistent with every other
-    qualification dimension in this module."""
-    title_and_type = f"{job.title} {job.employment_type or ''}"
-    if SEASONAL_OR_INTERN.search(title_and_type):
-        return MatchState.MATCH, None
+    """Phase 6 (V2.1/V2.2): availability fit is kept independent of technical/
+    qualification fit -- it answers "can the owner actually start when this posting
+    needs them", not "is the owner qualified". Never downgrades the overall grade (see
+    assess_qualification -- grade is computed before this is folded in); it is surfaced
+    as its own labelled mismatch so the owner can judge timing for themself, consistent
+    with every other qualification dimension in this module."""
     text = " ".join(
         (job.title, job.employment_type or "", job.responsibilities or "", *job.evidence)
     )
+    if SEASONAL_OR_INTERN.search(f"{job.title} {job.employment_type or ''}"):
+        # A seasonal/intern label by itself is not evidence of compatible dates --
+        # most postings never state them, so this honestly stays UNKNOWN rather than
+        # guessing a match from the category alone.
+        if WINTER_WINDOW_MENTION.search(text):
+            return MatchState.MATCH, None
+        return MatchState.UNKNOWN, None
     if IMMEDIATE_START.search(text):
         fulltime_from = date.fromisoformat(f"{OWNER.fulltime_available_from}-01")
         if date.today() < fulltime_from:

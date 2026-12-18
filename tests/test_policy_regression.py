@@ -373,6 +373,14 @@ def test_availability_fit_is_independent_of_grade_and_only_flags_immediate_start
     seasonal = assess_qualification(posting(title="겨울방학 백엔드 인턴", employment_type="인턴"))
     assert seasonal.availability_fit == MatchState.MATCH
 
+    # V2.2 Phase 6: an internship *label* alone, with no date/duration evidence in the
+    # posting's own text, must not be assumed compatible -- most internships never state
+    # when they actually run, so this honestly stays UNKNOWN rather than guessing.
+    undated_internship = assess_qualification(
+        posting(title="백엔드 개발자 채용연계형 인턴", employment_type="인턴")
+    )
+    assert undated_internship.availability_fit == MatchState.UNKNOWN
+
     immediate = assess_qualification(
         posting(
             title="Junior Backend Engineer",
