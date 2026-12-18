@@ -290,7 +290,7 @@ async def test_search_evidence_collector_grades_degree_mismatch_without_dropping
     assert summary.created == 1
     saved = await store.job(1)
     assert saved.recommendation_grade != Grade.EXCLUDED
-    assert any("degree" in mismatch for mismatch in saved.mismatches)
+    assert any("학위" in mismatch for mismatch in saved.mismatches)
 
 
 @pytest.mark.asyncio
@@ -335,12 +335,12 @@ async def test_disqualified_search_evidence_candidate_is_marked_rejected_not_stu
     search_collector = SearchEvidenceCollector(evidence_collector, store)
     summary = await collect_once(store, [evidence_collector, search_collector])
     assert summary.created == 0
-    assert summary.rejection_reasons.get("non_it_role") == 1
+    assert summary.rejection_reasons.get("비IT 직무") == 1
     jobs, _ = await store.counts()
     assert jobs == 0
     async with store.connect() as db:
         rows = await db.execute_fetchall("SELECT status, reason FROM candidate_queue")
-    assert rows == [("REJECTED", "non_it_role")]
+    assert rows == [("REJECTED", "비IT 직무")]
     assert await store.candidate_pending_count() == 0
 
 
@@ -928,7 +928,7 @@ async def test_owner_rejected_candidate_stays_excluded_from_ai_and_ordinary_coll
     result = await collect_once(store, [OriginalCollector()])
     assert calls == [1]
     assert (result.verified, result.created, result.rejected) == (1, 0, 1)
-    assert result.rejection_reasons == {"owner_rejected_candidate": 1}
+    assert result.rejection_reasons == {"소유자가 거부한 후보": 1}
     assert await store.candidate_rejected(url)
     assert await store.pending_candidates() == []
 

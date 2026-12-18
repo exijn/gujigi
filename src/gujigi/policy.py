@@ -313,13 +313,13 @@ def disqualified(job: Job) -> tuple[bool, str]:
     owner's judgement, not a filter, makes the final call. See docs/discovery-overhaul.md.
     """
     if job.status == RecruitmentStatus.CLOSED:
-        return True, "closed"
+        return True, "마감됨"
     if AGE_RESTRICTED_ROLE.search(job.title) or AGE_RESTRICTED_ROLE.search(" ".join(job.evidence)):
-        return True, "age_restricted_role"
+        return True, "연령 제한 업종 제외"
     if SENIOR.search(job.title) and job.entry_level is not True:
-        return True, "senior-only role"
+        return True, "시니어 경력직 전용"
     if is_excluded_role(job.title):
-        return True, "excluded_role"
+        return True, "채용 분야 제외"
     return False, ""
 
 
@@ -405,12 +405,12 @@ def _experience_match(job: Job) -> tuple[MatchState, str | None]:
     minimum = job.min_years if job.min_years is not None else title_minimum
     if minimum is None:
         if job.entry_level is False:
-            return MatchState.MISMATCH, "entry level explicitly excluded"
+            return MatchState.MISMATCH, "신입 명시적 제외"
         return MatchState.UNKNOWN, None
     if minimum > OWNER.max_entry_level_years:
         return (
             MatchState.MISMATCH,
-            f"requires at least {minimum} years of professional experience",
+            f"경력 {minimum}년 이상 요구",
         )
     return MatchState.MATCH, None
 
@@ -423,7 +423,7 @@ def _education_match(job: Job) -> tuple[MatchState, str | None]:
     if not degree and not job.evidence and education:
         degree = mandatory_degree(f"Required: {education}")
     if degree:
-        return MatchState.MISMATCH, "requires a mandatory degree the owner does not yet hold"
+        return MatchState.MISMATCH, "아직 취득하지 않은 필수 학위 요구"
     if job.education_status.value == "UNPARSED" and not education:
         return MatchState.UNKNOWN, None
     return MatchState.MATCH, None
@@ -484,10 +484,7 @@ def _availability_match(job: Job) -> tuple[MatchState, str | None]:
     if IMMEDIATE_START.search(text):
         fulltime_from = date.fromisoformat(f"{OWNER.fulltime_available_from}-01")
         if date.today() < fulltime_from:
-            reason = (
-                "requires an immediate start, but the owner is only available full-time "
-                f"from {OWNER.fulltime_available_from}"
-            )
+            reason = f"즉시 입사를 요구하나 소유자는 {OWNER.fulltime_available_from}부터 정규직 근무 가능"
             return MatchState.MISMATCH, reason
     return MatchState.UNKNOWN, None
 
@@ -544,11 +541,11 @@ def assess_qualification(job: Job) -> Assessment:
     if assessment.education == MatchState.MISMATCH and education_reason:
         assessment.mismatches.append(education_reason)
     if assessment.experience == MatchState.UNKNOWN:
-        assessment.unresolved.append("required years of experience is not confirmed")
+        assessment.unresolved.append("요구 경력 연수 확인 불가")
     if assessment.education == MatchState.UNKNOWN:
-        assessment.unresolved.append("education requirement is not confirmed")
+        assessment.unresolved.append("학력 요건 확인 불가")
     if assessment.employment_type == MatchState.UNKNOWN:
-        assessment.unresolved.append("employment type is not confirmed")
+        assessment.unresolved.append("고용 형태 확인 불가")
     relevant_category = job.category in {Category.BACKEND, Category.JUNIOR, Category.DEVOPS}
     overlap = core_technology_overlap(job.technologies)
     assessment.matched_technologies = overlap
@@ -580,7 +577,7 @@ def assess_qualification(job: Job) -> Assessment:
     # as its own labelled mismatch so they can judge timing for themselves.
     assessment.availability_fit, availability_reason = _availability_match(job)
     if assessment.availability_fit == MatchState.MISMATCH and availability_reason:
-        assessment.mismatches.append(f"availability: {availability_reason}")
+        assessment.mismatches.append(f"입사 가능 시기: {availability_reason}")
     return assessment
 
 
