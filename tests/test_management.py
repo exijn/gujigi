@@ -1,4 +1,5 @@
 import asyncio
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -80,6 +81,58 @@ async def test_stats_command_shows_learned_technology_preferences(tmp_path):
         # here is lowercase as a result (a cosmetic detail, not a correctness concern).
         assert "java" in field.value
         assert "선호:" in field.value
+    finally:
+        await bot.close()
+
+
+@pytest.mark.asyncio
+async def test_weekly_command_aggregates_sent_daily_reports(tmp_path):
+    """V2.2 Phase 9: a weekly view built from real sent daily reports, not a fabricated
+    history -- days with nothing sent simply are not counted."""
+    from gujigi.collection import Summary
+    from gujigi.schedule import KST
+    from gujigi.summary import summary_payload
+
+    store = Store(tmp_path / "weekly.db")
+    await store.initialize()
+    today = datetime.now(KST).date()
+    for offset, created, notified in ((0, 5, 3), (1, 2, 1)):
+        local_date = (today - timedelta(days=offset)).isoformat()
+        summary = Summary(
+            created=created,
+            notified=notified,
+            notified_new_discovery=notified,
+            grade_counts={"A": created},
+        )
+        content = summary_payload(summary, local_date, [])
+        await store.prepare_daily_summary(local_date, content)
+        assert await store.mark_summary_sending(local_date)
+        await store.mark_summary_sent(local_date, 100 + offset)
+    bot = GujigiBot(store, {}, 42, 5)
+    bot.channels_by_name["봇-관리"] = SimpleNamespace(id=9)
+    try:
+        owner = interaction(42, 9)
+        await bot.weekly_command(owner)
+        embed = owner.replies[0][1]["embed"]
+        fields = {f.name: f.value for f in embed.fields}
+        assert fields["신규 저장"] == "7건"
+        assert fields["총 발송"] == "4건"
+        assert "2건" in embed.description or "2건" in embed.title
+    finally:
+        await bot.close()
+
+
+@pytest.mark.asyncio
+async def test_weekly_command_reports_no_data_without_fabricating_it(tmp_path):
+    store = Store(tmp_path / "weekly-empty.db")
+    await store.initialize()
+    bot = GujigiBot(store, {}, 42, 5)
+    bot.channels_by_name["봇-관리"] = SimpleNamespace(id=9)
+    try:
+        owner = interaction(42, 9)
+        await bot.weekly_command(owner)
+        embed = owner.replies[0][1]["embed"]
+        assert any(f.name == "집계 불가" for f in embed.fields)
     finally:
         await bot.close()
 

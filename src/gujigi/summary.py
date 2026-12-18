@@ -35,6 +35,23 @@ def summary_payload(
     )
 
 
+def parsed_summary_payload(content: str) -> Summary | None:
+    """The Summary object behind a saved daily report, without re-rendering an embed --
+    used for V2.2 Phase 9's weekly aggregate view. Returns None only for legacy
+    plain-text rows (no structured data to aggregate); malformed structured records
+    fail closed, same as summary_embed_from_payload."""
+    if not content.lstrip().startswith("{"):
+        return None
+    data = json.loads(content)
+    if not isinstance(data, dict) or "kind" not in data:
+        return None
+    if data["kind"] != PAYLOAD_KIND:
+        if str(data["kind"]).startswith("gujigi.daily-summary."):
+            raise ValueError("unsupported summary payload version")
+        return None
+    return Summary(**data["summary"])
+
+
 def summary_embed_from_payload(content: str) -> discord.Embed | None:
     """Return None only for legacy text; malformed structured records fail closed."""
     if not content.lstrip().startswith("{"):

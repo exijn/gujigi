@@ -253,13 +253,84 @@ class GujigiBot(commands.Bot):
             )
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
+    async def weekly_command(self, interaction: discord.Interaction):
+        """V2.2 Phase 9: a weekly aggregate view built from the last 7 *sent* daily
+        reports (daily_summaries), not a fabricated history -- a day whose report was
+        never actually delivered (or is a pre-V2 legacy plain-text row) is simply
+        excluded from the average/total and the gap is disclosed, not padded."""
+        if not await self.management_allowed(interaction):
+            return
+        from .summary import parsed_summary_payload
+
+        rows = await self.store.sent_daily_summaries(limit=14)
+        week_ago = (datetime.now(KST).date() - timedelta(days=7)).isoformat()
+        totals = {
+            "created": 0,
+            "notified": 0,
+            "notified_new_discovery": 0,
+            "duplicate": 0,
+            "failures": 0,
+            "delivery_uncertain": 0,
+        }
+        grade_totals: dict[str, int] = {}
+        days_counted = 0
+        skipped_legacy = 0
+        for local_date, content, _message_id in rows:
+            if local_date < week_ago:
+                continue
+            try:
+                summary = parsed_summary_payload(content)
+            except ValueError:
+                skipped_legacy += 1
+                continue
+            if summary is None:
+                skipped_legacy += 1
+                continue
+            days_counted += 1
+            for key in totals:
+                totals[key] += getattr(summary, key, 0)
+            for grade, count in summary.grade_counts.items():
+                grade_totals[grade] = grade_totals.get(grade, 0) + count
+        embed = notice_embed(
+            "주간 리포트",
+            f"최근 7일 중 실제로 발송된 일일 리포트 {days_counted}건 기준"
+            + (f" ({skipped_legacy}건은 레거시 형식이라 제외)" if skipped_legacy else ""),
+        )
+        if days_counted == 0:
+            embed.add_field(
+                name="집계 불가",
+                value="최근 7일 내 집계 가능한 일일 리포트가 없습니다.",
+                inline=False,
+            )
+            await interaction.response.send_message(embed=embed, ephemeral=True)
+            return
+        embed.add_field(name="신규 저장", value=f"{totals['created']}건", inline=True)
+        embed.add_field(name="총 발송", value=f"{totals['notified']}건", inline=True)
+        embed.add_field(
+            name="그중 당일 신규 발견", value=f"{totals['notified_new_discovery']}건", inline=True
+        )
+        embed.add_field(name="중복 제외", value=f"{totals['duplicate']}건", inline=True)
+        embed.add_field(name="오류", value=f"{totals['failures']}건", inline=True)
+        embed.add_field(
+            name="발송 확인 중(미해결 누적)", value=f"{totals['delivery_uncertain']}건", inline=True
+        )
+        if grade_totals:
+            embed.add_field(
+                name="등급 분포(합계)",
+                value=" · ".join(
+                    f"{grade} {grade_totals.get(grade, 0)}건" for grade in ("S", "A", "B", "C")
+                ),
+                inline=False,
+            )
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
     async def help_app_command(self, interaction: discord.Interaction):
         if not await self.management_allowed(interaction):
             return
         await interaction.response.send_message(
             embed=notice_embed(
                 "구직이 명령어",
-                "/collect 수집 실행 · /status 운영 상태 · /stats 누적 통계\n"
+                "/collect 수집 실행 · /status 운영 상태 · /stats 누적 통계 · /weekly 주간 리포트\n"
                 "/keywords 검색어 관리 · /sources 수집원 관리\n"
                 "/settings 수집 시간 확인·변경 · /help 도움말",
             ),
@@ -537,6 +608,11 @@ class GujigiBot(commands.Bot):
         )
         self.tree.add_command(
             app_commands.Command(name="stats", description="수집 통계", callback=self.stats_command)
+        )
+        self.tree.add_command(
+            app_commands.Command(
+                name="weekly", description="최근 7일 주간 리포트", callback=self.weekly_command
+            )
         )
         self.tree.add_command(
             app_commands.Command(

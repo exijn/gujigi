@@ -797,6 +797,7 @@ async def test_discord_command_registration_and_source_policy(tmp_path):
             "collect",
             "status",
             "stats",
+            "weekly",
             "help",
             "keywords",
             "sources",
