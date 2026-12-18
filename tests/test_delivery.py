@@ -77,6 +77,35 @@ async def test_delivery_reconciles_after_recording_gap(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_initial_send_includes_the_detail_button_when_a_factory_is_given(tmp_path):
+    """V2.3 Phase 7/8: deliver_pending's initial-send path is a 5th posting_view() call
+    site distinct from the refresh paths -- a brand-new delivery must get the "상세정보
+    보기" button immediately, not only after the next refresh cycle picks it up."""
+    store = Store(tmp_path / "jobs.db")
+    await store.initialize()
+    job = Job(
+        company="Example",
+        title="Backend Engineer",
+        url="https://example.com/jobs/detail-button",
+        source="fixture",
+        category=Category.BACKEND,
+        original_verified=True,
+        verified_at=datetime.now(UTC),
+    )
+    job_id, _ = await store.save(job)
+    channel = Channel()
+    sent = await deliver_pending(
+        store,
+        {"BACKEND": channel},
+        detail_callback_factory=lambda target_id: lambda interaction: None,
+        allow_fixture=True,
+    )
+    assert sent == (1, 0, 1)
+    custom_ids = [item.custom_id for item in channel.messages[0].view.children if item.custom_id]
+    assert f"gujigi:detail:{job_id}" in custom_ids
+
+
+@pytest.mark.asyncio
 async def test_unapproved_source_never_reaches_discord(tmp_path):
     store = Store(tmp_path / "policy.db")
     await store.initialize()

@@ -780,6 +780,7 @@ class GujigiBot(commands.Bot):
                         {"FAVORITE": self.channels_by_name["\uc990\uaca8\ucc3e\uae30"]},
                         self.favorite_callback,
                         self.application_callback,
+                        self.detail_callback,
                     )
                 await self.sync_favorite_views(job_id, job)
                 await interaction.followup.send(
@@ -1124,6 +1125,7 @@ class GujigiBot(commands.Bot):
                 destinations,
                 self.favorite_callback,
                 self.application_callback,
+                self.detail_callback,
                 max_per_channel=DELIVERY_BUDGET_PER_CHANNEL,
             )
         from .models import STALE_EVIDENCE_DAYS

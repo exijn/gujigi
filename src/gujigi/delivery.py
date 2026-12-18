@@ -27,6 +27,7 @@ async def deliver_pending(
     channels,
     callback_factory=None,
     application_callback_factory=None,
+    detail_callback_factory=None,
     *,
     allow_fixture=False,
     max_per_channel: int | None = None,
@@ -102,6 +103,7 @@ async def deliver_pending(
                     await store.is_favorite(job_id),
                     callback_factory(job_id) if callback_factory else None,
                     application_callback_factory(job_id) if application_callback_factory else None,
+                    detail_callback_factory(job_id) if detail_callback_factory else None,
                 ),
                 allowed_mentions=discord.AllowedMentions.none(),
             )
