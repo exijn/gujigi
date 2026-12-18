@@ -9,7 +9,16 @@ from gujigi.collection import Summary
 from gujigi.collectors import role_responsibilities
 from gujigi.database import Store
 from gujigi.discord_ui import CLOSED_COLOR, posting_embed, posting_view
-from gujigi.display import CATEGORY_LABELS, STATE_LABELS, field_label, korean_time, source_label
+from gujigi.display import (
+    CATEGORY_LABELS,
+    STATE_LABELS,
+    education_text_label,
+    employment_type_label,
+    field_label,
+    korean_time,
+    remote_label,
+    source_label,
+)
 from gujigi.models import (
     ApplicationStatus,
     Category,
@@ -116,9 +125,10 @@ def test_compact_posting_layout_and_korean_labels():
     assert embed.author.name == "백엔드 · 모집 상태 미확인"
     assert embed.description == "**예시 회사**"
     assert embed.fields[0].name == "증거 상태"
-    assert [field.inline for field in embed.fields[:7]] == [True] * 7
-    assert [field.value for field in embed.fields[1:7]][2:4] == ["미명시", "미명시"]
-    assert embed.fields[5].value == "2026.12.31"
+    assert [field.inline for field in embed.fields[:8]] == [True] * 8
+    assert [field.value for field in embed.fields[1:8]][3:5] == ["미명시", "미명시"]
+    assert embed.fields[6].value == "2026.12.31"
+    assert any(field.name == "재택/원격" for field in embed.fields)
     assert any(field.name == "주요 업무" for field in embed.fields)
     assert "Lever · 2026.12.05 18:16 KST" in embed.fields[-1].value
     assert embed.footer.text == "Gujigi job:7"
@@ -199,6 +209,56 @@ def test_application_select_offers_all_states_and_embed_shows_status():
     }
     default_option = next(option for option in select.options if option.default)
     assert default_option.value == ApplicationStatus.APPLIED.value
+
+
+def test_remote_shown_in_embed_regardless_of_value():
+    """V2.3 Phase 1 [P0] gap #2: job.remote existed but posting_embed never referenced it."""
+    assert remote_label(True) == "재택/원격 가능"
+    assert remote_label(False) == "사무실 출근"
+    assert remote_label(None) == "미확인"
+    job = Job(
+        company="Example",
+        title="Backend Engineer",
+        url="https://example.com/jobs/remote",
+        source="fixture",
+        remote=True,
+    )
+    embed = posting_embed(job, 50)
+    remote_field = next(field for field in embed.fields if field.name == "재택/원격")
+    assert remote_field.value == "재택/원격 가능"
+
+
+def test_employment_type_english_literal_is_translated_not_passed_through():
+    """V2.3 Phase 1 [P0] gap #6: collectors.py writes known English employment_type
+    literals (schema.org/ATS category values); these must not reach Discord untranslated."""
+    assert employment_type_label("Full-time", FieldStatus.PRESENT) == "정규직"
+    assert (
+        employment_type_label("Conversion-track Intern", FieldStatus.PRESENT) == "채용연계형 인턴"
+    )
+    # Already-Korean or unrecognized free text passes through unchanged (no mistranslation).
+    assert employment_type_label("정규직", FieldStatus.PRESENT) == "정규직"
+    assert employment_type_label(None, FieldStatus.UNSPECIFIED) == "미명시"
+    job = Job(
+        company="Example",
+        title="Backend Engineer",
+        url="https://example.com/jobs/employment",
+        source="fixture",
+        employment_type="Full-time",
+        employment_status=FieldStatus.PRESENT,
+    )
+    embed = posting_embed(job, 51)
+    employment_field = next(field for field in embed.fields if field.name == "고용 형태")
+    assert employment_field.value == "정규직"
+
+
+def test_education_text_known_english_phrase_is_translated():
+    """V2.3 Phase 1 [P0] gap #6: policy.mandatory_degree's English branch returns one of a
+    fixed 4-phrase set that previously reached Discord verbatim."""
+    assert (
+        education_text_label("degree in computer science", FieldStatus.PRESENT) == "컴퓨터공학 전공"
+    )
+    assert education_text_label("Degree in Related Field", FieldStatus.PRESENT) == "관련 분야 전공"
+    assert education_text_label("전산학 학사", FieldStatus.PRESENT) == "전산학 학사"
 
 
 def test_missing_vs_unparsed_and_long_untrusted_content():
@@ -521,8 +581,8 @@ async def test_historical_refresh_enriches_verified_role_section_without_resendi
     bot.channels_by_name["백엔드"] = Channel()
     try:
         assert await bot.refresh_existing_presentation()
-        assert edits[0]["embed"].fields[7].name == "주요 업무"
-        assert "Design APIs" in edits[0]["embed"].fields[7].value
+        assert edits[0]["embed"].fields[8].name == "주요 업무"
+        assert "Design APIs" in edits[0]["embed"].fields[8].value
         assert (await store.job(job_id)).responsibilities_are_role_specific
         assert await store.message_id(job_id, "BACKEND") == "321"
         assert await store.counts() == (1, 0)

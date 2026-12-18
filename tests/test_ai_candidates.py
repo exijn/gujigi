@@ -13,6 +13,7 @@ from gujigi.ai_candidates import (
     board_identity,
     candidate_url,
     canonical_url,
+    search_evidence_job,
 )
 from gujigi.bot import GujigiBot
 from gujigi.codex_worker import Candidate
@@ -20,6 +21,41 @@ from gujigi.collection import Summary, collect_once
 from gujigi.database import Store, official_career_evidence_url
 from gujigi.models import Category, EvidenceState, Grade, Job
 from gujigi.schedule import KST
+
+
+def test_search_evidence_job_carries_salary_and_synthesizes_career_text():
+    """V2.3 Phase 1 [P0]: Candidate.salary must reach Job.salary (previously Candidate had
+    no salary field at all), and a known min_years_experience must not leave career_text
+    empty -- the field.label fallback otherwise shows "확인 불가" for a value Codex actually
+    reported."""
+    candidate = Candidate(
+        company="Example",
+        title="Backend Engineer",
+        url="https://careers.example.com/jobs/1",
+        min_years_experience=3,
+        salary="연 5,000만원 ~ 6,000만원",
+        responsibilities="API 설계 및 운영",
+    )
+    job = search_evidence_job(str(candidate.url), candidate, datetime.now(UTC))
+    assert job is not None
+    assert job.salary == "연 5,000만원 ~ 6,000만원"
+    assert job.career_text == "3년 이상"
+    # Candidate.responsibilities is populated from a dedicated "주요 업무 요약" prompt field,
+    # not a generic company-description fallback, so it is genuinely role-specific.
+    assert job.responsibilities_are_role_specific is True
+
+
+def test_search_evidence_job_leaves_career_text_none_without_min_years():
+    candidate = Candidate(
+        company="Example",
+        title="Backend Engineer",
+        url="https://careers.example.com/jobs/2",
+    )
+    job = search_evidence_job(str(candidate.url), candidate, datetime.now(UTC))
+    assert job is not None
+    assert job.career_text is None
+    assert job.salary is None
+    assert job.responsibilities_are_role_specific is False
 
 
 def test_candidate_url_canonicalization():

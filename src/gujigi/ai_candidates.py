@@ -259,6 +259,14 @@ def search_evidence_job(url: str, candidate: Candidate, discovered_at: datetime)
     evidence = [f"Codex 웹 검색 결과이며 원문 미검증 (SEARCH_EVIDENCE_ONLY). 플랫폼: {label}."]
     if candidate.responsibilities:
         evidence.append(candidate.responsibilities[:600])
+    # Candidate.min_years_experience is a parsed integer with no surviving original wording,
+    # unlike the ATS collectors (collectors.py) which keep the source text. Synthesize a
+    # Korean career_text here so the UI never shows "확인 불가" for a value Codex did report.
+    career_text = (
+        f"{candidate.min_years_experience}년 이상"
+        if candidate.min_years_experience is not None
+        else None
+    )
     try:
         return Job(
             company=candidate.company,
@@ -270,10 +278,17 @@ def search_evidence_job(url: str, candidate: Candidate, discovered_at: datetime)
             remote=candidate.remote,
             employment_type=candidate.employment_type,
             min_years=candidate.min_years_experience,
+            career_text=career_text,
             education_text=candidate.education_requirement,
+            salary=candidate.salary,
             technologies=[name[:60] for name in candidate.technologies],
             responsibilities=candidate.responsibilities,
-            responsibilities_are_role_specific=False,
+            # candidate.responsibilities is populated from a dedicated "주요 업무 요약" prompt
+            # field (see codex_worker.discover's prompt), not a generic company/page
+            # description fallback -- so when present it genuinely is role-specific, unlike
+            # the ATS collectors' description[:500] fallback that responsibilities_are_role_
+            # specific was designed to distinguish from.
+            responsibilities_are_role_specific=bool(candidate.responsibilities),
             evidence=evidence,
             verified_at=discovered_at,
             education_status=(

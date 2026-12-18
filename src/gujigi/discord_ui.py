@@ -11,9 +11,12 @@ from .display import (
     EVIDENCE_LABELS,
     GRADE_LABELS,
     STATUS_LABELS,
+    education_text_label,
+    employment_type_label,
     field_label,
     korean_date,
     korean_time,
+    remote_label,
     source_label,
 )
 from .models import (
@@ -71,7 +74,7 @@ def education_display(job: Job) -> str:
         )
         if degree:
             return degree.group().strip()
-    return field_label(job.education_text, job.education_status)
+    return education_text_label(job.education_text, job.education_status)
 
 
 def posting_embed(job: Job, job_id: int) -> discord.Embed:
@@ -103,7 +106,8 @@ def posting_embed(job: Job, job_id: int) -> discord.Embed:
         )
     essentials = [
         ("근무 지역", job.location or "미확인"),
-        ("고용 형태", field_label(job.employment_type, job.employment_status)),
+        ("재택/원격", remote_label(job.remote)),
+        ("고용 형태", employment_type_label(job.employment_type, job.employment_status)),
         ("경력", field_label(job.career_text, job.career_status)),
         ("학력", education_display(job)),
         ("마감일", korean_date(job.deadline) if job.deadline else "미명시"),

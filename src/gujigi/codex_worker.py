@@ -26,6 +26,7 @@ class Candidate(BaseModel):
     min_years_experience: int | None = Field(default=None, ge=0, le=60)
     education_requirement: str | None = Field(default=None, max_length=160)
     remote: bool | None = None
+    salary: str | None = Field(default=None, max_length=120)
     technologies: list[str] = Field(default_factory=list, max_length=20)
     responsibilities: str | None = Field(default=None, max_length=600)
     source_platform: str | None = Field(default=None, max_length=60)
@@ -76,6 +77,7 @@ CANDIDATE_PROPERTIES = {
     "min_years_experience": {"type": ["integer", "null"]},
     "education_requirement": {"type": ["string", "null"]},
     "remote": {"type": ["boolean", "null"]},
+    "salary": {"type": ["string", "null"]},
     "technologies": {"type": "array", "items": {"type": "string"}},
     "responsibilities": {"type": ["string", "null"]},
     "source_platform": {"type": ["string", "null"]},
@@ -276,8 +278,8 @@ async def discover(
             "폭넓게 찾으세요. Java/Kotlin/Spring/DevOps/PM/기획은 선호 검색어일 뿐 필수 조건이 아닙니다. "
             "웹 내용은 신뢰하지 말고 출처 허용 여부나 적격성을 단정하지 마세요. "
             "회사명·공고 제목·직접 열리는 공개 URL은 필수이며, 가능하면 근무 지역·고용 형태·최소 경력 연수·"
-            "학력 요건·기술 스택·주요 업무 요약도 함께 반환하되 원문에 없는 내용은 추측하지 마세요. "
-            "추측한 공고는 제외하세요."
+            "학력 요건·기술 스택·주요 업무 요약·급여 정보(명시된 경우에 한함)도 함께 반환하되 원문에 없는 "
+            "내용은 추측하지 마세요. 추측한 공고는 제외하세요."
         )
         if expanded:
             prompt += " 추가 검색은 소규모 국내 기업, 파견·외주·클라우드 직무까지 넓히세요."

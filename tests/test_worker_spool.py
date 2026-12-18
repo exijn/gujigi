@@ -537,3 +537,22 @@ def test_structured_output_schema_satisfies_strict_mode_requirements():
     assert set(item_schema["required"]) == set(CANDIDATE_PROPERTIES.keys())
     assert SCHEMA["additionalProperties"] is False
     assert set(SCHEMA["required"]) == set(SCHEMA["properties"].keys())
+
+
+def test_candidate_schema_includes_salary():
+    """V2.3 Phase 1 [P0] gap #1: Candidate previously had no way to carry salary at all, so
+    Job.salary was unreachable for every Codex-discovered posting. Pinned explicitly so a
+    future schema edit cannot silently drop it while the generic consistency check above
+    still passes."""
+    from gujigi.codex_worker import CANDIDATE_PROPERTIES, Candidate
+
+    assert "salary" in CANDIDATE_PROPERTIES
+    assert (
+        Candidate(
+            company="Example",
+            title="Backend Engineer",
+            url="https://careers.example.com/jobs/1",
+            salary="연 5,000만원",
+        ).salary
+        == "연 5,000만원"
+    )
