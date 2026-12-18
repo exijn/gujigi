@@ -360,6 +360,69 @@ async def test_enrich_command_reports_unknown_job_without_crashing(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_detail_button_callback_replies_ephemerally_with_the_latest_job(tmp_path):
+    """V2.3 Phase 7: the detail button must always load the job fresh from the store
+    (not whatever was captured when the message was first sent) and always reply
+    ephemerally, never posting enrichment detail into the shared channel."""
+    from datetime import UTC, datetime
+
+    from gujigi.models import EvidenceState, Job
+
+    store = Store(tmp_path / "detail-callback.db")
+    await store.initialize()
+    job = Job(
+        company="Example",
+        title="Backend Engineer",
+        url="https://example.com/jobs/1",
+        source="greenhouse:example",
+        original_verified=True,
+        evidence_state=EvidenceState.VERIFIED_ORIGINAL,
+        verified_at=datetime.now(UTC),
+        benefits=["4대 보험"],
+    )
+    job_id, _ = await store.save(job)
+    bot = GujigiBot(store, {}, 42, 5)
+    bot.channels_by_name["봇-관리"] = SimpleNamespace(id=9)
+    sent = []
+
+    async def capture(*args, **kwargs):
+        sent.append((args, kwargs))
+
+    subject = interaction(42, 9)
+    subject.response.send_message = capture
+    try:
+        callback = bot.detail_callback(job_id)
+        await callback(subject)
+        assert sent[0][1]["ephemeral"] is True
+        embed = sent[0][1]["embed"]
+        assert embed.footer.text == f"Gujigi job:{job_id}"
+        assert any(field.name == "복리후생" and field.value == "4대 보험" for field in embed.fields)
+    finally:
+        await bot.close()
+
+
+@pytest.mark.asyncio
+async def test_detail_button_callback_rejects_non_owner(tmp_path):
+    store = Store(tmp_path / "detail-callback-auth.db")
+    await store.initialize()
+    bot = GujigiBot(store, {}, 42, 5)
+    bot.channels_by_name["봇-관리"] = SimpleNamespace(id=9)
+    sent = []
+
+    async def capture(*args, **kwargs):
+        sent.append((args, kwargs))
+
+    intruder = interaction(999, 9)
+    intruder.response.send_message = capture
+    try:
+        callback = bot.detail_callback(1)
+        await callback(intruder)
+        assert "권한이 없습니다" in sent[0][0][0]
+    finally:
+        await bot.close()
+
+
+@pytest.mark.asyncio
 async def test_application_callback_applies_selected_status_from_select_menu(tmp_path):
     """Phase 8: the callback must read the select menu's chosen value (not cycle through
     a fixed sequence) and must be able to reach every ApplicationStatus, including ones a

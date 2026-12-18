@@ -24,7 +24,7 @@ from .collectors import GreenhouseCollector, LeverCollector, WorkableCollector
 from .config import Settings, board_map
 from .database import POLICY_DOCS, Store, official_career_evidence_url
 from .delivery import deliver_pending
-from .discord_ui import notice_embed, posting_embed, posting_view, safe
+from .discord_ui import detail_embed, notice_embed, posting_embed, posting_view, safe
 from .display import APPLICATION_LABELS, CATEGORY_LABELS, SOURCE_LABELS, STATE_LABELS
 from .enrichment import enrich_single_job
 from .models import ApplicationStatus, Category, EnrichmentStatus
@@ -594,6 +594,7 @@ class GujigiBot(commands.Bot):
                         await self.store.is_favorite(job_id),
                         self.favorite_callback(job_id),
                         self.application_callback(job_id),
+                        self.detail_callback(job_id),
                     ),
                     message_id=int(message_id),
                 )
@@ -828,6 +829,23 @@ class GujigiBot(commands.Bot):
 
         return callback
 
+    def detail_callback(self, job_id: int):
+        """V2.3 Phase 5/7: backs the "상세정보 보기" button -- loads the job fresh (never
+        the stale object captured at send time) so the detail view always reflects the
+        latest enrichment result, and always replies ephemerally."""
+
+        async def callback(interaction: discord.Interaction):
+            if not self.authorized(interaction):
+                await interaction.response.send_message("권한이 없습니다.", ephemeral=True)
+                return
+            job = await self.store.job(job_id)
+            if job is None:
+                await interaction.response.send_message("공고를 찾을 수 없습니다.", ephemeral=True)
+                return
+            await interaction.response.send_message(embed=detail_embed(job, job_id), ephemeral=True)
+
+        return callback
+
     async def sync_favorite_views(self, job_id: int, job):
         favorite = await self.store.is_favorite(job_id)
         for stored_job_id, destination, message_id in await self.store.sent_messages():
@@ -854,6 +872,7 @@ class GujigiBot(commands.Bot):
                             favorite,
                             self.favorite_callback(job_id),
                             self.application_callback(job_id),
+                            self.detail_callback(job_id),
                         ),
                     )
             except discord.NotFound:
@@ -1549,6 +1568,7 @@ class GujigiBot(commands.Bot):
                         await self.store.is_favorite(job_id),
                         self.favorite_callback(job_id),
                         self.application_callback(job_id),
+                        self.detail_callback(job_id),
                     ),
                     allowed_mentions=discord.AllowedMentions.none(),
                 )
@@ -1584,6 +1604,7 @@ class GujigiBot(commands.Bot):
                             await self.store.is_favorite(job_id),
                             self.favorite_callback(job_id),
                             self.application_callback(job_id),
+                            self.detail_callback(job_id),
                         ),
                     )
             except discord.NotFound:

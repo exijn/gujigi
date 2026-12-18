@@ -8,7 +8,7 @@ from gujigi.bot import GujigiBot
 from gujigi.collection import Summary
 from gujigi.collectors import role_responsibilities
 from gujigi.database import Store
-from gujigi.discord_ui import CLOSED_COLOR, posting_embed, posting_view
+from gujigi.discord_ui import CLOSED_COLOR, detail_embed, posting_embed, posting_view
 from gujigi.display import (
     CATEGORY_LABELS,
     STATE_LABELS,
@@ -22,7 +22,12 @@ from gujigi.display import (
 from gujigi.models import (
     ApplicationStatus,
     Category,
+    CompensationPeriod,
+    CompensationType,
+    EnrichmentStatus,
     EvidenceState,
+    FieldEvidence,
+    FieldEvidenceStatus,
     FieldStatus,
     Grade,
     Job,
@@ -181,6 +186,137 @@ def test_personalization_note_appears_in_the_recommendation_reason_field():
     reason_field = next(field for field in embed.fields if field.name == "추천 이유")
     assert "개인화:" in reason_field.value
     assert "Java" in reason_field.value
+
+
+def test_detail_button_absent_without_a_callback_present_with_one():
+    """V2.3 Phase 7: the "상세정보 보기" button must never appear unless a callback is
+    explicitly wired -- an older code path re-registering a view without detail_callback
+    (e.g. a stale caller) must keep working exactly as before, button simply omitted."""
+    job = Job(
+        company="Example",
+        title="Backend Engineer",
+        url="https://example.com/jobs/1",
+        source="fixture",
+    )
+    without = posting_view(job, 7, False)
+    assert "gujigi:detail:7" not in [item.custom_id for item in without.children if item.custom_id]
+    with_detail = posting_view(job, 7, False, detail_callback=lambda interaction: None)
+    custom_ids = [item.custom_id for item in with_detail.children if item.custom_id]
+    assert "gujigi:detail:7" in custom_ids
+    assert "gujigi:favorite:7" in custom_ids  # existing button untouched
+    detail_button = next(
+        item for item in with_detail.children if item.custom_id == "gujigi:detail:7"
+    )
+    assert detail_button.label == "상세정보 보기"
+
+
+def test_detail_embed_covers_every_enriched_section():
+    job = Job(
+        company="Example",
+        title="Backend Engineer",
+        url="https://example.com/jobs/1",
+        source="greenhouse:example",
+        evidence_state=EvidenceState.VERIFIED_ORIGINAL,
+        original_verified=True,
+        verified_at=datetime(2026, 12, 18, tzinfo=UTC),
+        team_name="플랫폼팀",
+        company_industry="SaaS",
+        detailed_location="서울 강남구",
+        work_arrangement="하이브리드",
+        work_hours="자율 출퇴근",
+        compensation_type=CompensationType.RANGE,
+        compensation_min=50_000_000,
+        compensation_max=65_000_000,
+        compensation_currency="원",
+        compensation_period=CompensationPeriod.ANNUAL,
+        responsibilities="API 설계",
+        responsibilities_are_role_specific=True,
+        mandatory_qualifications=["Kotlin 3년 이상"],
+        preferred_qualifications=["Kubernetes 운영 경험"],
+        technologies=["Kotlin", "Spring Boot"],
+        benefits=["4대 보험"],
+        benefits_posting_specific=True,
+        recruitment_process=["서류", "면접", "처우 협의"],
+        evidence=["원문 발췌 1"],
+        enrichment_status=EnrichmentStatus.COMPLETE,
+        field_evidence={
+            "benefits": FieldEvidence(status=FieldEvidenceStatus.CONFIRMED),
+        },
+    )
+    embed = detail_embed(job, 42)
+    section_names = {field.name for field in embed.fields}
+    assert section_names == {
+        "기업 정보",
+        "근무 조건",
+        "급여",
+        "주요 업무",
+        "필수 자격",
+        "우대 자격",
+        "기술 스택",
+        "복리후생",
+        "채용 절차",
+        "근무 가능 일정 적합성",
+        "추천 이유",
+        "출처 및 확인 상태",
+        "원문 표현",
+    }
+    by_name = {field.name: field.value for field in embed.fields}
+    assert "플랫폼팀" in by_name["기업 정보"]
+    assert "하이브리드" in by_name["근무 조건"]
+    assert "50,000,000" in by_name["급여"] and "65,000,000원" in by_name["급여"]
+    assert by_name["주요 업무"] == "API 설계"
+    assert by_name["필수 자격"] == "Kotlin 3년 이상"
+    assert by_name["복리후생"] == "4대 보험"
+    assert by_name["채용 절차"] == "서류 → 면접 → 처우 협의"
+    assert "확인된 일정 불일치 없음" in by_name["근무 가능 일정 적합성"]
+    assert "benefits: 확인됨" in by_name["출처 및 확인 상태"]
+    assert by_name["원문 표현"] == "원문 발췌 1"
+    assert embed.footer.text == "Gujigi job:42"
+
+
+def test_detail_embed_falls_back_safely_with_no_enrichment_at_all():
+    """A never-enriched job (the common case today) must render every section without
+    crashing, honestly showing "미명시"/"확인 불가" rather than fabricating content."""
+    job = Job(
+        company="Example",
+        title="Backend Engineer",
+        url="https://example.com/jobs/1",
+        source="fixture",
+    )
+    embed = detail_embed(job, 1)
+    by_name = {field.name: field.value for field in embed.fields}
+    assert by_name["급여"] == "미명시"
+    assert by_name["필수 자격"] == "미명시"
+    assert by_name["복리후생"] == "미명시"
+    assert "확인된 일정 불일치 없음" in by_name["근무 가능 일정 적합성"]
+    assert "원문 표현" not in by_name  # no evidence stored -- section omitted, not faked
+
+
+def test_detail_embed_flags_company_wide_benefits_as_not_posting_specific():
+    job = Job(
+        company="Example",
+        title="Backend Engineer",
+        url="https://example.com/jobs/1",
+        source="fixture",
+        benefits=["재택근무", "스톡옵션"],
+        benefits_posting_specific=False,
+    )
+    embed = detail_embed(job, 1)
+    by_name = {field.name: field.value for field in embed.fields}
+    assert "회사 전체 복지 안내 기준" in by_name["복리후생"]
+
+
+def test_availability_note_surfaces_a_recorded_mismatch_not_a_guess():
+    job = Job(
+        company="Example",
+        title="Backend Engineer",
+        url="https://example.com/jobs/1",
+        source="fixture",
+        mismatches=["입사 가능 시기: 즉시 입사를 요구하나 소유자는 2027-03부터 정규직 근무 가능"],
+    )
+    embed = detail_embed(job, 1)
+    by_name = {field.name: field.value for field in embed.fields}
+    assert "즉시 입사를 요구" in by_name["근무 가능 일정 적합성"]
 
 
 def test_application_select_offers_all_states_and_embed_shows_status():

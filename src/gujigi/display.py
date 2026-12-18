@@ -5,7 +5,10 @@ from datetime import date, datetime
 from .models import (
     ApplicationStatus,
     Category,
+    CompensationPeriod,
+    CompensationType,
     EvidenceState,
+    FieldEvidenceStatus,
     FieldStatus,
     Grade,
     RecruitmentStatus,
@@ -79,6 +82,27 @@ APPLICATION_LABELS = {
     ApplicationStatus.OFFER: "합격/오퍼",
     ApplicationStatus.NOT_INTERESTED: "관심 없음",
 }
+FIELD_EVIDENCE_LABELS = {
+    FieldEvidenceStatus.CONFIRMED: "확인됨",
+    FieldEvidenceStatus.NOT_STATED: "원문에 명시 없음",
+    FieldEvidenceStatus.NOT_VERIFIED: "미검증(참고용)",
+    FieldEvidenceStatus.CONFLICTING: "상충되는 정보 있음",
+    FieldEvidenceStatus.AWAITING_ENRICHMENT: "보강 대기 중",
+}
+COMPENSATION_TYPE_LABELS = {
+    CompensationType.FIXED: "고정",
+    CompensationType.RANGE: "범위",
+    CompensationType.NEGOTIABLE: "협의 가능",
+    CompensationType.UNDISCLOSED: "비공개",
+    CompensationType.UNVERIFIED: "미검증",
+    CompensationType.CONFLICTING: "상충되는 정보",
+}
+COMPENSATION_PERIOD_LABELS = {
+    CompensationPeriod.ANNUAL: "연봉",
+    CompensationPeriod.MONTHLY: "월급",
+    CompensationPeriod.HOURLY: "시급",
+    CompensationPeriod.UNKNOWN: "기간 미상",
+}
 
 
 def source_label(source: str) -> str:
@@ -122,6 +146,30 @@ def remote_label(value: bool | None) -> str:
     if value is False:
         return "사무실 출근"
     return "미확인"
+
+
+def compensation_summary(
+    compensation_type: CompensationType | None,
+    compensation_min: int | None,
+    compensation_max: int | None,
+    compensation_currency: str | None,
+    compensation_period: CompensationPeriod | None,
+) -> str | None:
+    """None when nothing structured was ever recorded -- callers should fall back to the
+    original `salary` wording in that case, not assume undisclosed."""
+    if compensation_type is None:
+        return None
+    type_label = COMPENSATION_TYPE_LABELS.get(compensation_type, compensation_type.value)
+    period_label = COMPENSATION_PERIOD_LABELS.get(compensation_period, "")
+    currency = compensation_currency or ""
+    if compensation_min is not None and compensation_max is not None:
+        amount = (
+            f"{compensation_min:,}{currency}"
+            if compensation_min == compensation_max
+            else f"{compensation_min:,} ~ {compensation_max:,}{currency}"
+        )
+        return f"{period_label} {amount} ({type_label})".strip()
+    return type_label
 
 
 # policy.mandatory_degree's English-source branch only ever returns one of these 4 exact
