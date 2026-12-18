@@ -246,6 +246,36 @@ class Job(BaseModel):
         return self
 
 
+# V2.3 Phase 3/5: evidence states an enrichment pass is allowed to run against. A job with
+# weaker evidence (UNVERIFIED/INVALID) is not a confirmed real posting yet, so enriching it
+# would be researching something that might not even be a genuine listing.
+ENRICHABLE_EVIDENCE_STATES = (
+    EvidenceState.VERIFIED_ORIGINAL,
+    EvidenceState.VERIFIED_PLATFORM,
+    EvidenceState.SEARCH_EVIDENCE_ONLY,
+)
+
+
+def has_all_enrichment_target_fields(job: Job) -> bool:
+    return bool(
+        job.benefits
+        and job.mandatory_qualifications
+        and job.recruitment_process
+        and (job.salary or job.compensation_type)
+    )
+
+
+def needs_enrichment(job: Job) -> bool:
+    """Whether a job is still missing target fields that enrichment could fill. A RUNNING
+    status from an interrupted previous attempt is deliberately NOT treated as "doesn't
+    need enrichment" here -- that would silently strand a job that crashed mid-attempt.
+    Scheduling concurrency control (not scheduling the same job twice at once) is the
+    caller's/scheduler's responsibility (see enrichment_scheduler.py), not this function's."""
+    if job.evidence_state not in ENRICHABLE_EVIDENCE_STATES:
+        return False
+    return not has_all_enrichment_target_fields(job)
+
+
 # V2.3 Phase 4: fields a plain rediscovery (an ordinary collector re-crawl, which knows
 # nothing about enrichment) must never be allowed to silently erase just because its own
 # freshly-built Job object leaves them at their default/empty value. Deliberately excludes

@@ -47,6 +47,9 @@ STATE_LABELS = {
     "UNCONFIGURED": "설정되지 않음",
     "TIMEOUT": "시간 초과",
     "INVALID": "결과 무효",
+    "COMPLETE": "완료",
+    "SOURCE_UNAVAILABLE": "원문 확인 불가",
+    "POLICY_RESTRICTED": "정책상 제한됨",
 }
 STATUS_LABELS = {
     RecruitmentStatus.OPEN: "모집 중",

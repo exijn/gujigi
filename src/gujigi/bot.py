@@ -26,7 +26,8 @@ from .database import POLICY_DOCS, Store, official_career_evidence_url
 from .delivery import deliver_pending
 from .discord_ui import notice_embed, posting_embed, posting_view, safe
 from .display import APPLICATION_LABELS, CATEGORY_LABELS, SOURCE_LABELS, STATE_LABELS
-from .models import ApplicationStatus, Category
+from .enrichment import enrich_single_job
+from .models import ApplicationStatus, Category, EnrichmentStatus
 from .schedule import KST as SCHEDULE_KST
 from .schedule import due_today, next_run
 from .summary import reconstruct_legacy_summary, summary_embed_from_payload, summary_payload
@@ -331,7 +332,7 @@ class GujigiBot(commands.Bot):
             embed=notice_embed(
                 "구직이 명령어",
                 "/collect 수집 실행 · /status 운영 상태 · /stats 누적 통계 · /weekly 주간 리포트\n"
-                "/keywords 검색어 관리 · /sources 수집원 관리\n"
+                "/enrich 특정 공고 정보 보강 · /keywords 검색어 관리 · /sources 수집원 관리\n"
                 "/settings 수집 시간 확인·변경 · /help 도움말",
             ),
             ephemeral=True,
@@ -612,6 +613,11 @@ class GujigiBot(commands.Bot):
         self.tree.add_command(
             app_commands.Command(
                 name="weekly", description="최근 7일 주간 리포트", callback=self.weekly_command
+            )
+        )
+        self.tree.add_command(
+            app_commands.Command(
+                name="enrich", description="특정 공고 정보 보강", callback=self.enrich_command
             )
         )
         self.tree.add_command(
@@ -941,6 +947,37 @@ class GujigiBot(commands.Bot):
             f"적격 {summary.eligible}건\n신규 발송 {summary.notified}건 · "
             f"중복 {summary.duplicate}건 · 오류 {summary.failures}건 · "
             f"전송 대기 {summary.pending}건",
+            severity=severity,
+        )
+        await interaction.followup.send(embed=embed, ephemeral=True)
+
+    async def enrich_command(self, interaction: discord.Interaction, job_id: int):
+        """V2.3 Phase 5: owner-triggered single-job enrichment, independent of the
+        bounded automatic scheduler's 7-tier queue/cooldown. If the job has an existing
+        Discord message, it is updated in place via update_posting_messages -- never
+        duplicate-sent."""
+        if not await self.management_allowed(interaction):
+            return
+        await interaction.response.defer(ephemeral=True)
+        if self.codex_spool is None:
+            await interaction.followup.send("AI 보강 기능이 비활성화되어 있습니다.", ephemeral=True)
+            return
+        updated = await enrich_single_job(job_id, store=self.store, spool_root=self.codex_spool)
+        if updated is None:
+            await interaction.followup.send("해당 공고를 찾을 수 없습니다.", ephemeral=True)
+            return
+        await self.update_posting_messages(job_id, updated)
+        severity = (
+            "SUCCESS"
+            if updated.enrichment_status
+            in (EnrichmentStatus.COMPLETE, EnrichmentStatus.PARTIAL_SUCCESS)
+            else "WARNING"
+        )
+        embed = notice_embed(
+            f"보강 결과 · job:{job_id}",
+            f"상태: {STATE_LABELS.get(updated.enrichment_status.value, updated.enrichment_status.value)}\n"
+            f"복리후생 {len(updated.benefits)}건 · 자격요건 {len(updated.mandatory_qualifications)}건 · "
+            f"채용 절차 {len(updated.recruitment_process)}건",
             severity=severity,
         )
         await interaction.followup.send(embed=embed, ephemeral=True)

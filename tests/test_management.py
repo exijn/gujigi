@@ -280,6 +280,86 @@ async def test_manual_collection_result_is_an_ephemeral_embed(tmp_path, monkeypa
 
 
 @pytest.mark.asyncio
+async def test_enrich_command_runs_a_single_job_and_updates_its_message(tmp_path, monkeypatch):
+    """V2.3 Phase 5: /enrich bypasses the scheduler's queue/cooldown for one job and
+    updates its existing Discord message via update_posting_messages, never resending."""
+    from datetime import UTC, datetime
+
+    from gujigi.models import EvidenceState, Job
+
+    store = Store(tmp_path / "enrich-command.db")
+    await store.initialize()
+    job = Job(
+        company="Example",
+        title="Backend Engineer",
+        url="https://example.com/jobs/1",
+        source="greenhouse:example",
+        original_verified=True,
+        evidence_state=EvidenceState.VERIFIED_ORIGINAL,
+        verified_at=datetime.now(UTC),
+    )
+    job_id, _ = await store.save(job)
+    bot = GujigiBot(store, {}, 42, 5, codex_spool=tmp_path / "spool")
+    bot.channels_by_name["봇-관리"] = SimpleNamespace(id=9)
+    updated_messages = []
+
+    async def fake_update_posting_messages(target_id, target_job):
+        updated_messages.append((target_id, target_job))
+
+    async def fake_enrich_single_job(target_id, *, store, spool_root, timeout=150):
+        assert target_id == job_id
+        return job.model_copy(update={"benefits": ["4대 보험"]})
+
+    monkeypatch.setattr(bot, "update_posting_messages", fake_update_posting_messages)
+    monkeypatch.setattr("gujigi.bot.enrich_single_job", fake_enrich_single_job)
+    subject = interaction(42, 9)
+
+    async def acknowledge(*args, **kwargs):
+        pass
+
+    subject.response.defer = acknowledge
+    sent = []
+
+    async def capture(*args, **kwargs):
+        sent.append((args, kwargs))
+
+    subject.followup = SimpleNamespace(send=capture)
+    try:
+        await bot.enrich_command(subject, job_id)
+        assert len(updated_messages) == 1
+        assert updated_messages[0][0] == job_id
+        assert updated_messages[0][1].benefits == ["4대 보험"]
+        assert sent[0][1]["ephemeral"] is True
+    finally:
+        await bot.close()
+
+
+@pytest.mark.asyncio
+async def test_enrich_command_reports_unknown_job_without_crashing(tmp_path):
+    store = Store(tmp_path / "enrich-missing.db")
+    await store.initialize()
+    bot = GujigiBot(store, {}, 42, 5, codex_spool=tmp_path / "spool")
+    bot.channels_by_name["봇-관리"] = SimpleNamespace(id=9)
+    subject = interaction(42, 9)
+
+    async def acknowledge(*args, **kwargs):
+        pass
+
+    subject.response.defer = acknowledge
+    sent = []
+
+    async def capture(*args, **kwargs):
+        sent.append((args, kwargs))
+
+    subject.followup = SimpleNamespace(send=capture)
+    try:
+        await bot.enrich_command(subject, 999)
+        assert "찾을 수 없습니다" in sent[0][0][0]
+    finally:
+        await bot.close()
+
+
+@pytest.mark.asyncio
 async def test_application_callback_applies_selected_status_from_select_menu(tmp_path):
     """Phase 8: the callback must read the select menu's chosen value (not cycle through
     a fixed sequence) and must be able to reach every ApplicationStatus, including ones a

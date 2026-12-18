@@ -11,7 +11,14 @@ from urllib.parse import urlsplit
 import aiosqlite
 
 from .geography import REGIONS
-from .models import EvidenceState, Job, merge_job_for_persistence
+from .models import (
+    EvidenceState,
+    Grade,
+    Job,
+    RecruitmentStatus,
+    merge_job_for_persistence,
+    needs_enrichment,
+)
 from .policy import delivery_priority
 from .schedule import KST
 
@@ -20,6 +27,26 @@ STORABLE_EVIDENCE_STATES = {
     EvidenceState.VERIFIED_PLATFORM.value,
     EvidenceState.SEARCH_EVIDENCE_ONLY.value,
 }
+
+# V2.3 Phase 5: 7-tier enrichment priority -- stronger evidence first, then higher
+# recommendation grade. Ungraded/excluded jobs form the lowest tier (6) regardless of
+# evidence strength: there's no recommendation signal yet to justify spending bounded
+# enrichment budget ahead of a job the owner would actually be shown.
+_GRADE_PRIORITY_BUCKET = {Grade.S: 0, Grade.A: 0, Grade.B: 1, Grade.C: 1}
+_EVIDENCE_PRIORITY_RANK = {
+    EvidenceState.VERIFIED_ORIGINAL: 0,
+    EvidenceState.VERIFIED_PLATFORM: 1,
+    EvidenceState.SEARCH_EVIDENCE_ONLY: 2,
+}
+
+
+def _enrichment_priority_tier(job: Job) -> int:
+    grade_bucket = _GRADE_PRIORITY_BUCKET.get(job.recommendation_grade)
+    if grade_bucket is None:
+        return 6
+    evidence_rank = _EVIDENCE_PRIORITY_RANK.get(job.evidence_state, 2)
+    return evidence_rank * 2 + grade_bucket
+
 
 POLICY_DOCS = {
     "greenhouse": "https://docs.greenhouse.io/job-board",
@@ -1070,6 +1097,42 @@ class Store:
                 [(datetime.now(UTC).isoformat(), job_id) for job_id in job_ids],
             )
             await db.commit()
+
+    async def jobs_needing_enrichment(
+        self, *, limit: int, refresh_interval_days: int = 30
+    ) -> list[int]:
+        """V2.3 Phase 5: candidate job ids for a bounded enrichment cycle, ordered by a
+        7-tier priority (stronger evidence first, then higher recommendation grade),
+        excluding closed jobs, jobs that already have every target field, and jobs whose
+        last enrichment attempt is still within refresh_interval_days (so a FAILED/
+        SOURCE_UNAVAILABLE result from yesterday isn't retried every single cycle)."""
+        async with self.connect() as db:
+            rows = await db.execute_fetchall(
+                "SELECT id, data FROM jobs WHERE evidence_state IN (?,?,?) AND status!=?",
+                (
+                    EvidenceState.VERIFIED_ORIGINAL.value,
+                    EvidenceState.VERIFIED_PLATFORM.value,
+                    EvidenceState.SEARCH_EVIDENCE_ONLY.value,
+                    RecruitmentStatus.CLOSED.value,
+                ),
+            )
+        now = datetime.now(UTC)
+        tiered: list[tuple[int, int]] = []
+        for job_id, data in rows:
+            try:
+                job = Job.model_validate_json(data)
+            except ValueError:
+                continue
+            if not needs_enrichment(job):
+                continue
+            if (
+                job.enrichment_attempted_at is not None
+                and (now - job.enrichment_attempted_at).days < refresh_interval_days
+            ):
+                continue
+            tiered.append((_enrichment_priority_tier(job), job_id))
+        tiered.sort(key=lambda pair: (pair[0], pair[1]))
+        return [job_id for _tier, job_id in tiered[:limit]]
 
     async def favorite(self, job_id: int, enabled: bool):
         async with self.connect() as db:

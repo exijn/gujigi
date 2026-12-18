@@ -10,26 +10,24 @@ in text the application has stored.
 """
 
 import re
+import time
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
 from .codex_worker import Enrichment
+from .database import Store
 from .models import (
     CompensationPeriod,
     CompensationType,
     EnrichmentStatus,
-    EvidenceState,
     FieldEvidence,
     FieldEvidenceStatus,
     Job,
+    has_all_enrichment_target_fields,
+    needs_enrichment,
 )
 from .worker_spool import submit_enrichment
-
-ENRICHABLE_EVIDENCE_STATES = (
-    EvidenceState.VERIFIED_ORIGINAL,
-    EvidenceState.VERIFIED_PLATFORM,
-    EvidenceState.SEARCH_EVIDENCE_ONLY,
-)
 
 _BENEFIT_SECTION = re.compile(
     r"(?:복리\s*후생|복지\s*제도)\s*[:：]?\s*\n?(.{2,800}?)(?:\n\s*\n|\Z)",
@@ -124,26 +122,6 @@ def apply_deterministic_extraction(job: Job) -> Job:
             status=FieldEvidenceStatus.CONFIRMED,
         )
     return job.model_copy(update={**updates, "field_evidence": field_evidence})
-
-
-def _has_all_target_fields(job: Job) -> bool:
-    return bool(
-        job.benefits
-        and job.mandatory_qualifications
-        and job.recruitment_process
-        and (job.salary or job.compensation_type)
-    )
-
-
-def needs_enrichment(job: Job) -> bool:
-    """Whether a job is still missing target fields that enrichment could fill. A
-    RUNNING status from an interrupted previous attempt is deliberately NOT treated as
-    "doesn't need enrichment" here -- that would silently strand a job that crashed
-    mid-attempt. Scheduling concurrency control (not scheduling the same job twice at
-    once) is the caller's/scheduler's responsibility (see Phase 5), not this function's."""
-    if job.evidence_state not in ENRICHABLE_EVIDENCE_STATES:
-        return False
-    return not _has_all_target_fields(job)
 
 
 def _normalize(text: str) -> str:
@@ -261,7 +239,7 @@ async def enrich_job(job: Job, *, spool_root: Path, timeout: float = 150) -> Job
         update={
             "enrichment_status": (
                 EnrichmentStatus.COMPLETE
-                if _has_all_target_fields(job)
+                if has_all_enrichment_target_fields(job)
                 else EnrichmentStatus.PARTIAL_SUCCESS
             ),
             "enrichment_attempted_at": attempted_at,
@@ -269,3 +247,88 @@ async def enrich_job(job: Job, *, spool_root: Path, timeout: float = 150) -> Job
         }
     )
     return job
+
+
+# V2.3 Phase 5: a conservative experimental starting budget, not a measured-optimal value
+# -- deliberately small relative to discovery's RESEARCH_MODES so a single enrichment
+# cycle can never dominate the shared Codex call budget.
+DEFAULT_MAX_JOBS_PER_CYCLE = 15
+DEFAULT_MAX_TOTAL_SECONDS = 600
+DEFAULT_PER_JOB_TIMEOUT = 120
+DEFAULT_REFRESH_INTERVAL_DAYS = 30
+
+
+@dataclass
+class EnrichmentCycleSummary:
+    attempted: int = 0
+    completed: int = 0
+    partial: int = 0
+    failed: int = 0
+    source_unavailable: int = 0
+    auth_required: bool = False
+    usage_limited: bool = False
+    updated_job_ids: list[int] = field(default_factory=list)
+    stopped_early_reason: str | None = None
+
+
+async def run_enrichment_cycle(
+    store: Store,
+    *,
+    spool_root: Path,
+    max_jobs: int = DEFAULT_MAX_JOBS_PER_CYCLE,
+    max_total_seconds: float = DEFAULT_MAX_TOTAL_SECONDS,
+    per_job_timeout: float = DEFAULT_PER_JOB_TIMEOUT,
+    refresh_interval_days: int = DEFAULT_REFRESH_INTERVAL_DAYS,
+) -> EnrichmentCycleSummary:
+    """Bounded, budget-controlled enrichment pass over the store's highest-priority jobs
+    still missing target fields (see Store.jobs_needing_enrichment's 7-tier ordering).
+    This is a separate budget from discovery's RESEARCH_MODES -- the two never compete
+    for the same Codex call within a single run. Stops early (graceful degradation)
+    on AUTH_REQUIRED/USAGE_LIMITED, since every remaining job would fail the same way;
+    also stops once max_total_seconds elapses, even mid-list."""
+    summary = EnrichmentCycleSummary()
+    job_ids = await store.jobs_needing_enrichment(
+        limit=max_jobs, refresh_interval_days=refresh_interval_days
+    )
+    started = time.monotonic()
+    for job_id in job_ids:
+        if time.monotonic() - started > max_total_seconds:
+            summary.stopped_early_reason = "max_total_seconds budget reached"
+            break
+        job = await store.job(job_id)
+        if job is None:
+            continue
+        summary.attempted += 1
+        updated = await enrich_job(job, spool_root=spool_root, timeout=per_job_timeout)
+        await store.save(updated)
+        summary.updated_job_ids.append(job_id)
+        if updated.enrichment_status == EnrichmentStatus.COMPLETE:
+            summary.completed += 1
+        elif updated.enrichment_status == EnrichmentStatus.PARTIAL_SUCCESS:
+            summary.partial += 1
+        elif updated.enrichment_status == EnrichmentStatus.SOURCE_UNAVAILABLE:
+            summary.source_unavailable += 1
+        elif updated.enrichment_status == EnrichmentStatus.AUTH_REQUIRED:
+            summary.auth_required = True
+            summary.stopped_early_reason = "AUTH_REQUIRED"
+            break
+        elif updated.enrichment_status == EnrichmentStatus.USAGE_LIMITED:
+            summary.usage_limited = True
+            summary.stopped_early_reason = "USAGE_LIMITED"
+            break
+        else:
+            summary.failed += 1
+    return summary
+
+
+async def enrich_single_job(job_id: int, *, store: Store, spool_root: Path, timeout: float = 150):
+    """Owner-triggered single-job enrichment: bypasses the 7-tier queue ordering and the
+    refresh_interval_days cooldown so an explicit owner request isn't silently deferred.
+    Still goes through enrich_job()'s own evidence-state gate and identity validation --
+    an owner cannot force-enrich a job whose evidence doesn't even confirm it's real."""
+    job = await store.job(job_id)
+    if job is None:
+        return None
+    updated = await enrich_job(job, spool_root=spool_root, timeout=timeout)
+    await store.save(updated)
+    return updated

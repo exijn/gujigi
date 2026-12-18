@@ -22,7 +22,7 @@ uv run gujigi collect --database data/local.db --board GitLab=gitlab
 
 기존 서버에 OVERVIEW 카테고리의 수집-요약·즐겨찾기, JOB LISTINGS 카테고리의 백엔드·주니어-개발·데브옵스·pm-기획·기타-개발, SYSTEM 카테고리의 봇-관리·수집-로그 채널이 있어야 합니다. 카테고리 이름의 이모지 접두사를 허용합니다. 채널은 이름과 카테고리로 자동 확인하며 잘못되거나 중복되면 시작하지 않습니다.
 
-관리 명령은 봇-관리 채널의 소유자만 사용할 수 있습니다. `/collect`, `/status`, `/stats`, `/weekly`, `/keywords list|add|remove`, `/sources list|approve|enable|disable|label|stats`, `/candidates list|reject`, `/settings show|time`, `/help`를 등록합니다. `/weekly`는 실제로 발송된 최근 7일 일일 리포트만 집계하며, 발송되지 않은 날이나 레거시 형식 기록은 집계에서 제외하고 그 사실을 함께 표시합니다. `/sources approve`에는 ATS 공통 API 문서가 아니라 소유자가 확인한 **회사 공식 채용 페이지**의 HTTPS 주소를 근거로 입력합니다. 플랫폼의 공개 API 정책 근거는 별도 출처 레코드에 보존됩니다. `/collect source:lever:zoyi`처럼 승인된 게시판 하나만 지정하면 해당 게시판만 수집하며 Codex 검색은 건너뜁니다.
+관리 명령은 봇-관리 채널의 소유자만 사용할 수 있습니다. `/collect`, `/status`, `/stats`, `/weekly`, `/enrich`, `/keywords list|add|remove`, `/sources list|approve|enable|disable|label|stats`, `/candidates list|reject`, `/settings show|time`, `/help`를 등록합니다. `/enrich job_id:<id>`는 자동 보강 대기열의 우선순위·대기 시간과 무관하게 특정 공고 한 건을 즉시 보강하며, 결과는 기존 Discord 메시지를 그대로 갱신합니다(중복 발송 없음). `/weekly`는 실제로 발송된 최근 7일 일일 리포트만 집계하며, 발송되지 않은 날이나 레거시 형식 기록은 집계에서 제외하고 그 사실을 함께 표시합니다. `/sources approve`에는 ATS 공통 API 문서가 아니라 소유자가 확인한 **회사 공식 채용 페이지**의 HTTPS 주소를 근거로 입력합니다. 플랫폼의 공개 API 정책 근거는 별도 출처 레코드에 보존됩니다. `/collect source:lever:zoyi`처럼 승인된 게시판 하나만 지정하면 해당 게시판만 수집하며 Codex 검색은 건너뜁니다.
 
 ## 운영
 

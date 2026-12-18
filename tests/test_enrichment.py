@@ -10,7 +10,6 @@ from gujigi.enrichment import (
     enrich_job,
     extract_structured_fields_from_evidence,
     merge_enrichment_into_job,
-    needs_enrichment,
     validate_enrichment_identity,
 )
 from gujigi.models import (
@@ -19,6 +18,7 @@ from gujigi.models import (
     EvidenceState,
     FieldEvidenceStatus,
     Job,
+    needs_enrichment,
 )
 from gujigi.worker_spool import Request, Result, publish, spool_paths
 
