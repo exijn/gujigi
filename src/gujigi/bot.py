@@ -50,12 +50,20 @@ DESTINATIONS = {
 # How many Codex stages a single research run may use, per mode. ECONOMY never gets a
 # follow-up stage (its budget is too small to justify the extra wall-clock cost); NORMAL
 # gets one follow-up at most; DEEP gets up to two. A follow-up only actually happens when
-# the previous stage's own candidates are heavily concentrated on one platform (see
-# _platform_concentration) -- an empty or well-diversified stage stops immediately.
+# the previous stage's own candidates are heavily concentrated on one platform or company
+# (see _platform_concentration/_company_concentration) -- an empty or well-diversified
+# stage stops immediately.
 RESEARCH_STAGE_LIMITS = {"ECONOMY": 1, "NORMAL": 2, "DEEP": 3}
-# A stage counts as "concentrated" (worth a follow-up that avoids the dominant platform)
-# when one platform accounts for at least this share of that stage's own candidates.
+# A stage counts as "concentrated" (worth a follow-up that avoids the dominant
+# platform/company) when one platform or company accounts for at least this share of
+# that stage's own candidates.
 STAGE_CONCENTRATION_THRESHOLD = 0.8
+# V2.2 Phase 3: a run-wide wall-clock ceiling, not just a per-stage timeout -- bounds
+# how long the *whole* adaptive loop (all stages combined) may run, so a follow-up is
+# only attempted while there is still meaningful budget left for it to matter. These are
+# initial, undocumented-by-measurement starting values (roughly: single-stage timeout +
+# one follow-up's worth of headroom per mode), not independently tuned.
+RUN_WALL_CLOCK_BUDGET_SECONDS = {"ECONOMY": 210, "NORMAL": 750, "DEEP": 1350}
 
 
 def _platform_concentration(candidates) -> tuple[str | None, float]:
@@ -77,6 +85,26 @@ def _platform_concentration(candidates) -> tuple[str | None, float]:
         return None, 0.0
     label, count = max(counts.items(), key=lambda item: item[1])
     return label, count / len(candidates)
+
+
+def _company_concentration(candidates) -> tuple[str | None, float]:
+    """The dominant company (casefolded) and its share of this one stage's candidates
+    -- a stage that is one platform spread across many employers is healthy even if a
+    single company dominates it (e.g. a corporate careers page returning many roles at
+    once), so this is checked independently of platform concentration, not as a
+    replacement for it."""
+    if not candidates:
+        return None, 0.0
+    counts: dict[str, int] = {}
+    for candidate in candidates:
+        name = (candidate.company or "").strip().casefold()
+        if not name:
+            continue
+        counts[name] = counts.get(name, 0) + 1
+    if not counts:
+        return None, 0.0
+    name, count = max(counts.items(), key=lambda item: item[1])
+    return name, count / len(candidates)
 
 
 def _classify_research_outcome(
@@ -1085,12 +1113,15 @@ class GujigiBot(commands.Bot):
         call, persisting each stage's candidates immediately (via collect_once inside
         _merge_ai_candidates_into_summary) instead of waiting for every stage to finish.
         A follow-up stage only happens when the previous stage's own candidates were
-        heavily concentrated on one platform (e.g. all-Wanted, see
-        _platform_concentration) -- it explicitly asks Codex to avoid that platform next.
-        An empty or already-diversified stage stops immediately, so ECONOMY/NORMAL/DEEP
-        differ in actual work done, not just prompt wording, while never looping forever
-        on a genuinely empty day. Returns (status, total_duration, reason, search_events)
-        for the caller's existing cache/audit persistence.
+        heavily concentrated on one platform (e.g. all-Wanted) or one company (even
+        across different platforms) -- see _platform_concentration/
+        _company_concentration -- and only while RUN_WALL_CLOCK_BUDGET_SECONDS[mode]
+        still has room for another full stage (V2.2 Phase 3: a run-wide budget, not an
+        independent full budget re-granted to every stage). An empty or already-
+        diversified stage stops immediately, so ECONOMY/NORMAL/DEEP differ in actual
+        work done, not just prompt wording, while never looping forever on a genuinely
+        empty day. Returns (status, total_duration, reason, search_events) for the
+        caller's existing cache/audit persistence.
         """
         from .ai_candidates import candidate_url
         from .codex_worker import RESEARCH_MODES
@@ -1171,17 +1202,32 @@ class GujigiBot(commands.Bot):
                 # A timeout already consumed this stage's budget -- do not immediately
                 # spend another full stage's timeout chasing a follow-up.
                 break
-            dominant, concentration = _platform_concentration(candidates)
+            dominant_platform, platform_share = _platform_concentration(candidates)
+            dominant_company, company_share = _company_concentration(candidates)
+            concentrated_platform = (
+                dominant_platform is not None and platform_share >= STAGE_CONCENTRATION_THRESHOLD
+            )
+            concentrated_company = (
+                dominant_company is not None and company_share >= STAGE_CONCENTRATION_THRESHOLD
+            )
+            # V2.2 Phase 3: a follow-up is only worth its own full timeout if the
+            # run-wide wall-clock budget actually has room left for one -- otherwise
+            # the adaptive loop would keep spending budget past its own ceiling.
+            budget_ceiling = RUN_WALL_CLOCK_BUDGET_SECONDS.get(
+                mode, RESEARCH_MODES[mode]["timeout"]
+            )
+            remaining_budget = budget_ceiling - total_duration
             if (
-                dominant is None
-                or concentration < STAGE_CONCENTRATION_THRESHOLD
+                not (concentrated_platform or concentrated_company)
                 or stage == max_stages - 1
+                or remaining_budget < RESEARCH_MODES[mode]["timeout"]
             ):
                 break
             exclude_companies = list(
                 {*exclude_companies, *(c.company[:80] for c in candidates if c.company)}
             )
-            avoid_platforms = list({*avoid_platforms, dominant})
+            if concentrated_platform:
+                avoid_platforms = list({*avoid_platforms, dominant_platform})
         status, reason = _classify_research_outcome(stage_statuses, stage_reasons, stages_completed)
         return status, round(total_duration, 2), reason, total_search_events
 

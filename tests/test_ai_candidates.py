@@ -1327,6 +1327,101 @@ async def test_normal_mode_follow_up_stage_avoids_the_dominant_platform(tmp_path
 
 
 @pytest.mark.asyncio
+async def test_company_concentration_also_triggers_a_follow_up_stage(tmp_path):
+    """V2.2 Phase 3: a stage dominated by one company across *different* platforms is
+    also worth a follow-up -- not just platform concentration."""
+    store = Store(tmp_path / "company-concentration.db")
+    await store.initialize()
+    calls = []
+
+    async def fake_submit(
+        _spool, *, mode, keywords, exclude_companies, avoid_platforms, timeout, **_kwargs
+    ):
+        calls.append(list(exclude_companies))
+        if len(calls) == 1:
+            candidates = [
+                Candidate(
+                    company="SameCo",
+                    title="Backend",
+                    url="https://www.saramin.co.kr/job-search/view?rec_idx=1",
+                ),
+                Candidate(
+                    company="SameCo", title="DevOps", url="https://zighang.com/recruitment/aaa"
+                ),
+            ]
+        else:
+            candidates = [
+                Candidate(
+                    company="OtherCo",
+                    title="Backend",
+                    url="https://www.jobkorea.co.kr/Recruit/GI_Read/9",
+                )
+            ]
+        return SimpleNamespace(
+            status="SUCCESS", candidates=candidates, reason="", web_search_events=1
+        )
+
+    import unittest.mock
+
+    with unittest.mock.patch.multiple(
+        "gujigi.bot", submit=fake_submit, worker_health=lambda _spool: "READY"
+    ):
+        bot = GujigiBot(store, {}, 42, None, codex_spool=tmp_path)
+        try:
+            summary = Summary()
+            await bot.fresh_research(summary, [], mode="NORMAL", requested_by=99)
+        finally:
+            await bot.close()
+    assert len(calls) == 2  # two different platforms, one dominant company -> follow-up
+    assert "SameCo" in calls[1]
+
+
+@pytest.mark.asyncio
+async def test_run_wide_wall_clock_budget_stops_a_would_be_follow_up_stage(monkeypatch, tmp_path):
+    """V2.2 Phase 3: even a heavily concentrated stage must not trigger a follow-up once
+    the run-wide wall-clock budget (all stages combined) is already exhausted."""
+    monkeypatch.setattr(
+        "gujigi.bot.RUN_WALL_CLOCK_BUDGET_SECONDS",
+        {"ECONOMY": 210, "NORMAL": 0.0, "DEEP": 1350},
+    )
+    store = Store(tmp_path / "wall-clock-budget.db")
+    await store.initialize()
+    calls = []
+
+    async def fake_submit(
+        _spool, *, mode, keywords, exclude_companies, avoid_platforms, timeout, **_kwargs
+    ):
+        calls.append(mode)
+        return SimpleNamespace(
+            status="SUCCESS",
+            candidates=[
+                Candidate(
+                    company="SameCo",
+                    title="Backend",
+                    url="https://www.saramin.co.kr/job-search/view?rec_idx=1",
+                )
+            ],
+            reason="",
+            web_search_events=1,
+        )
+
+    import unittest.mock
+
+    with unittest.mock.patch.multiple(
+        "gujigi.bot", submit=fake_submit, worker_health=lambda _spool: "READY"
+    ):
+        bot = GujigiBot(store, {}, 42, None, codex_spool=tmp_path)
+        try:
+            summary = Summary()
+            await bot.fresh_research(summary, [], mode="NORMAL", requested_by=99)
+        finally:
+            await bot.close()
+    # Heavily concentrated (single company, single platform) would normally trigger a
+    # follow-up, but the run-wide budget was already exhausted before stage 1 even ran.
+    assert len(calls) == 1
+
+
+@pytest.mark.asyncio
 async def test_follow_up_stage_stops_immediately_on_an_empty_result(tmp_path):
     """Diminishing returns: a stage that found nothing gives the loop nothing to react
     to, so a DEEP run must not burn its remaining budget on blind repeat calls."""
