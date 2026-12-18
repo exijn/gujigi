@@ -252,6 +252,20 @@ class GujigiBot(commands.Bot):
                 value="\n".join(lines),
                 inline=False,
             )
+        # V2.3 Phase 9: a concise operational summary of the enrichment pipeline's actual
+        # outcomes -- not a claim that the Phase 2 schema extension alone improved
+        # information quality; see docs/v2.3-*.md for the measured field-availability
+        # rates this is meant to be read alongside.
+        enrichment_counts = await self.store.enrichment_statistics()
+        if enrichment_counts:
+            embed.add_field(
+                name="보강 현황",
+                value=" · ".join(
+                    f"{STATE_LABELS.get(status, status)} {count}건"
+                    for status, count in sorted(enrichment_counts.items())
+                ),
+                inline=False,
+            )
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
     async def weekly_command(self, interaction: discord.Interaction):

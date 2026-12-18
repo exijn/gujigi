@@ -195,6 +195,69 @@ async def test_save_preserves_enrichment_fields_across_a_sparser_rediscovery(tmp
 
 
 @pytest.mark.asyncio
+async def test_enrichment_statistics_counts_by_status_scoped_to_enrichable_evidence(tmp_path):
+    """V2.3 Phase 9: only counts jobs enrichment actually runs against -- an UNVERIFIED
+    job was never a candidate for enrichment in the first place and must not appear."""
+    from gujigi.models import EvidenceState
+
+    store = Store(tmp_path / "enrichment-stats.db")
+    await store.initialize()
+    await store.save(
+        Job(
+            company="A",
+            title="Backend",
+            url="https://job-boards.greenhouse.io/a/jobs/1",
+            source="greenhouse:a",
+            original_verified=True,
+            evidence_state=EvidenceState.VERIFIED_ORIGINAL,
+            verified_at=datetime.now(UTC),
+            enrichment_status=EnrichmentStatus.COMPLETE,
+        )
+    )
+    await store.save(
+        Job(
+            company="B",
+            title="Backend",
+            url="https://job-boards.greenhouse.io/b/jobs/1",
+            source="greenhouse:b",
+            original_verified=True,
+            evidence_state=EvidenceState.VERIFIED_ORIGINAL,
+            verified_at=datetime.now(UTC),
+            enrichment_status=EnrichmentStatus.FAILED,
+        )
+    )
+    # UNVERIFIED jobs are rejected by Store.save() itself (see STORABLE_EVIDENCE_STATES),
+    # so simulate one directly to exercise enrichment_statistics()'s own SQL filter --
+    # defense in depth against a hypothetical future non-enrichable storable state.
+    unverified = Job(
+        company="C",
+        title="Backend",
+        url="https://job-boards.greenhouse.io/c/jobs/1",
+        source="greenhouse:c",
+        evidence_state=EvidenceState.VERIFIED_ORIGINAL,
+        verified_at=datetime.now(UTC),
+        enrichment_status=EnrichmentStatus.COMPLETE,
+    )
+    async with store.connect() as db:
+        await db.execute(
+            "INSERT INTO jobs(identity_key,url,data,status,verified_at,attempted_at,"
+            "evidence_state,application_status) VALUES(?,?,?,?,?,?,?,?)",
+            (
+                None,
+                str(unverified.url),
+                unverified.model_dump_json(),
+                "UNKNOWN",
+                unverified.verified_at.isoformat(),
+                unverified.verified_at.isoformat(),
+                "UNVERIFIED",
+                "NOT_APPLIED",
+            ),
+        )
+        await db.commit()
+    assert await store.enrichment_statistics() == {"COMPLETE": 1, "FAILED": 1}
+
+
+@pytest.mark.asyncio
 async def test_region_statistics_use_a_bounded_recent_window_not_all_time_cumulative(
     tmp_path,
 ):

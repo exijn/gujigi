@@ -86,6 +86,52 @@ async def test_stats_command_shows_learned_technology_preferences(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_stats_command_shows_enrichment_status_breakdown(tmp_path):
+    """V2.3 Phase 9: a concise enrichment-outcome summary on the existing /stats command,
+    not a new reporting surface."""
+    from datetime import UTC, datetime
+
+    from gujigi.models import EnrichmentStatus, EvidenceState, Job
+
+    store = Store(tmp_path / "stats-enrichment.db")
+    await store.initialize()
+    await store.save(
+        Job(
+            company="Complete",
+            title="Backend Engineer",
+            url="https://job-boards.greenhouse.io/complete/jobs/1",
+            source="greenhouse:complete",
+            original_verified=True,
+            evidence_state=EvidenceState.VERIFIED_ORIGINAL,
+            verified_at=datetime.now(UTC),
+            enrichment_status=EnrichmentStatus.COMPLETE,
+        )
+    )
+    await store.save(
+        Job(
+            company="Pending",
+            title="Backend Engineer",
+            url="https://job-boards.greenhouse.io/pending/jobs/1",
+            source="greenhouse:pending",
+            original_verified=True,
+            evidence_state=EvidenceState.VERIFIED_ORIGINAL,
+            verified_at=datetime.now(UTC),
+        )
+    )
+    bot = GujigiBot(store, {}, 42, 5)
+    bot.channels_by_name["봇-관리"] = SimpleNamespace(id=9)
+    try:
+        owner = interaction(42, 9)
+        await bot.stats_command(owner)
+        embed = owner.replies[0][1]["embed"]
+        field = next(f for f in embed.fields if f.name == "보강 현황")
+        assert "완료 1건" in field.value
+        assert "대기 중 1건" in field.value
+    finally:
+        await bot.close()
+
+
+@pytest.mark.asyncio
 async def test_weekly_command_aggregates_sent_daily_reports(tmp_path):
     """V2.2 Phase 9: a weekly view built from real sent daily reports, not a fabricated
     history -- days with nothing sent simply are not counted."""

@@ -856,6 +856,31 @@ class Store:
                 name: (await db.execute_fetchall(query))[0][0] for name, query in queries.items()
             }
 
+    async def enrichment_statistics(self) -> dict[str, int]:
+        """V2.3 Phase 9: counts jobs by EnrichmentStatus, scoped to evidence states
+        enrichment actually runs against (see models.ENRICHABLE_EVIDENCE_STATES) -- a
+        concise operational summary for /stats, not a claim that adding the Phase 2
+        schema fields alone improved information quality. Empty dict (not every status
+        key with 0) when there is nothing to report, so /stats can omit the field cleanly
+        instead of showing an all-zero row."""
+        async with self.connect() as db:
+            rows = await db.execute_fetchall(
+                "SELECT data FROM jobs WHERE evidence_state IN (?,?,?)",
+                (
+                    EvidenceState.VERIFIED_ORIGINAL.value,
+                    EvidenceState.VERIFIED_PLATFORM.value,
+                    EvidenceState.SEARCH_EVIDENCE_ONLY.value,
+                ),
+            )
+        counts: dict[str, int] = {}
+        for (data,) in rows:
+            try:
+                job = Job.model_validate_json(data)
+            except ValueError:
+                continue
+            counts[job.enrichment_status.value] = counts.get(job.enrichment_status.value, 0) + 1
+        return counts
+
     async def latest_run(self) -> tuple[str, str] | None:
         async with self.connect() as db:
             rows = await db.execute_fetchall(
