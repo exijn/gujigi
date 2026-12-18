@@ -620,6 +620,11 @@ async def test_enrich_returns_matched_enrichment_and_isolates_secrets(monkeypatc
     assert "read-only" in captured["args"]
     assert "https://job-boards.greenhouse.io/example/jobs/1" in captured["args"][-1]
     assert "Example" in captured["args"][-1]
+    # V2.3 Phase 6: the prompt itself must instruct Korean output for an English-source
+    # posting while explicitly preserving technology names and the original salary text.
+    assert "한국어로 요약" in captured["args"][-1]
+    assert "Kotlin" in captured["args"][-1]
+    assert "salary_text" in captured["args"][-1]
 
 
 @pytest.mark.asyncio

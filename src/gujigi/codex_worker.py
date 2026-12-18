@@ -504,7 +504,10 @@ async def enrich(
             f"URL: {target_url}\n회사명: {target_company}\n공고 제목: {target_title}\n"
             "다음 항목을 원문에서 확인되는 범위까지만 반환하세요: 상세 근무 위치, 근무 형태"
             "(재택/하이브리드/상주), 근무 시간, 급여 관련 원문 문구, 복리후생 목록, 필수 자격요건 "
-            "목록, 우대 자격요건 목록, 채용 절차 단계 목록."
+            "목록, 우대 자격요건 목록, 채용 절차 단계 목록. 원문이 영어 등 외국어라면 각 항목은 "
+            "한국어로 요약해서 반환하세요. 단, 기술/제품/회사/직무명(예: Kotlin, Spring Boot, "
+            "Kubernetes)과 급여 관련 원문 문구(salary_text)는 원문 표현을 그대로 유지하고 "
+            "번역하지 마세요."
         )
         environment = {
             "CODEX_HOME": str(auth_directory),
