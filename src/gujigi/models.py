@@ -89,6 +89,65 @@ class ApplicationStatus(StrEnum):
     NOT_INTERESTED = "NOT_INTERESTED"
 
 
+class EnrichmentStatus(StrEnum):
+    """Per-job lifecycle state for the Phase 3 enrichment pipeline (ai_enrichment.py)."""
+
+    PENDING = "PENDING"
+    RUNNING = "RUNNING"
+    COMPLETE = "COMPLETE"
+    PARTIAL_SUCCESS = "PARTIAL_SUCCESS"
+    FAILED = "FAILED"
+    SOURCE_UNAVAILABLE = "SOURCE_UNAVAILABLE"
+    POLICY_RESTRICTED = "POLICY_RESTRICTED"
+    AUTH_REQUIRED = "AUTH_REQUIRED"
+    USAGE_LIMITED = "USAGE_LIMITED"
+
+
+class FieldEvidenceStatus(StrEnum):
+    """Per-field-group provenance state -- independent of Job.evidence_state/
+    original_verified, which describe the posting's core identity as a whole. A job can be
+    original_verified=True (the core ATS record is confirmed) while an enriched field group
+    on it is still AWAITING_ENRICHMENT; job-level verification must never be read as implying
+    every enriched field is also verified."""
+
+    CONFIRMED = "CONFIRMED"
+    NOT_STATED = "NOT_STATED"
+    NOT_VERIFIED = "NOT_VERIFIED"
+    CONFLICTING = "CONFLICTING"
+    AWAITING_ENRICHMENT = "AWAITING_ENRICHMENT"
+
+
+class FieldEvidence(BaseModel):
+    """Provenance for one enriched field group, keyed by name in Job.field_evidence (e.g.
+    "compensation", "benefits", "recruitment_process")."""
+
+    source_url: str | None = None
+    source_type: str | None = None
+    observed_at: datetime | None = None
+    verified_at: datetime | None = None
+    original_text: str | None = None
+    status: FieldEvidenceStatus = FieldEvidenceStatus.AWAITING_ENRICHMENT
+
+
+class CompensationType(StrEnum):
+    """Never inferred from averages or unrelated postings -- UNVERIFIED/CONFLICTING exist
+    so an ambiguous or contradictory source is recorded honestly instead of guessed."""
+
+    FIXED = "FIXED"
+    RANGE = "RANGE"
+    NEGOTIABLE = "NEGOTIABLE"
+    UNDISCLOSED = "UNDISCLOSED"
+    UNVERIFIED = "UNVERIFIED"
+    CONFLICTING = "CONFLICTING"
+
+
+class CompensationPeriod(StrEnum):
+    ANNUAL = "ANNUAL"
+    MONTHLY = "MONTHLY"
+    HOURLY = "HOURLY"
+    UNKNOWN = "UNKNOWN"
+
+
 class Job(BaseModel):
     model_config = ConfigDict(validate_assignment=True)
 
@@ -140,6 +199,41 @@ class Job(BaseModel):
     # only. Kept as a separate structured field rather than re-parsing the Korean note
     # text, so the ordering logic never depends on exact display wording.
     personalization_signal: str | None = None
+
+    # --- V2.3 Phase 2: extended job detail model (enrichment target fields). All default
+    # to None/empty -- an un-enriched job looks exactly as it did before this phase. ---
+    team_name: str | None = None
+    company_industry: str | None = None
+    detailed_location: str | None = None
+    work_arrangement: str | None = None
+    work_hours: str | None = None
+    probation_period: str | None = None
+    start_date: date | None = None
+    internship_duration: str | None = None
+    internship_conversion: bool | None = None
+    # `salary` (above) keeps the original wording; these hold the parsed structure for one
+    # compensation_period in compensation_currency units. Never derived from averages or
+    # unrelated postings -- see CompensationType for how ambiguity/conflict are recorded.
+    compensation_type: CompensationType | None = None
+    compensation_min: int | None = None
+    compensation_max: int | None = None
+    compensation_currency: str | None = None
+    compensation_period: CompensationPeriod | None = None
+    benefits: list[str] = Field(default_factory=list)
+    # True only when `benefits` came from this specific posting, not a general company
+    # careers/about page -- the two must never be presented as equally posting-specific.
+    benefits_posting_specific: bool | None = None
+    # Kept distinct from each other and from `responsibilities` -- a preferred qualification
+    # must never be silently promoted to mandatory, and vice versa.
+    mandatory_qualifications: list[str] = Field(default_factory=list)
+    preferred_qualifications: list[str] = Field(default_factory=list)
+    recruitment_process: list[str] = Field(default_factory=list)
+    # Per-field-group provenance; see FieldEvidenceStatus for why this is independent of
+    # evidence_state/original_verified above.
+    field_evidence: dict[str, FieldEvidence] = Field(default_factory=dict)
+    enrichment_status: EnrichmentStatus = EnrichmentStatus.PENDING
+    enrichment_attempted_at: datetime | None = None
+    enrichment_updated_at: datetime | None = None
 
     @model_validator(mode="after")
     def _default_evidence_state(self) -> "Job":
