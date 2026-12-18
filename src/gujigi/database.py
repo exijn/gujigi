@@ -442,6 +442,32 @@ class Store:
                 except Exception:
                     await db.rollback()
                     raise
+            applied = {
+                row[0] for row in await db.execute_fetchall("SELECT version FROM schema_migrations")
+            }
+            if 17 not in applied:
+                await db.execute("BEGIN IMMEDIATE")
+                try:
+                    # V2.2 Phase 4: region_statistics (v16) is cumulative forever, which
+                    # cannot distinguish a region that is genuinely more productive from
+                    # one that has simply received more search effort over a longer
+                    # history. Day-bucketed rows let allocation look at a bounded recent
+                    # window instead. The old cumulative table is left in place
+                    # unmodified (historical record), just no longer consulted for
+                    # adaptive weighting.
+                    await db.execute(
+                        "CREATE TABLE region_statistics_daily("
+                        "region TEXT NOT NULL, day TEXT NOT NULL, "
+                        "verified INTEGER NOT NULL DEFAULT 0, "
+                        "eligible INTEGER NOT NULL DEFAULT 0, "
+                        "search_evidence_only INTEGER NOT NULL DEFAULT 0, "
+                        "PRIMARY KEY(region, day))"
+                    )
+                    await db.execute("INSERT INTO schema_migrations(version) VALUES(17)")
+                    await db.commit()
+                except Exception:
+                    await db.rollback()
+                    raise
 
     async def record_region_statistics(
         self,
@@ -452,9 +478,12 @@ class Store:
         regions = set(verified) | set(eligible) | set(search_evidence_only)
         if not regions:
             return
+        today = datetime.now(KST).date().isoformat()
         async with self.connect() as db:
             await db.execute("BEGIN IMMEDIATE")
             for region in regions:
+                # Historical cumulative record (kept for audit/continuity, no longer
+                # consulted for adaptive weighting -- see region_statistics_daily below).
                 await db.execute(
                     "INSERT INTO region_statistics(region,verified,eligible,search_evidence_only) "
                     "VALUES(?,?,?,?) ON CONFLICT(region) DO UPDATE SET "
@@ -467,13 +496,41 @@ class Store:
                         search_evidence_only.get(region, 0),
                     ),
                 )
+                await db.execute(
+                    "INSERT INTO region_statistics_daily"
+                    "(region,day,verified,eligible,search_evidence_only) VALUES(?,?,?,?,?) "
+                    "ON CONFLICT(region,day) DO UPDATE SET "
+                    "verified=verified+excluded.verified,eligible=eligible+excluded.eligible,"
+                    "search_evidence_only=search_evidence_only+excluded.search_evidence_only",
+                    (
+                        region,
+                        today,
+                        verified.get(region, 0),
+                        eligible.get(region, 0),
+                        search_evidence_only.get(region, 0),
+                    ),
+                )
             await db.commit()
 
-    async def region_statistics(self) -> dict[str, dict[str, int]]:
+    async def region_statistics(self, window_days: int | None = 14) -> dict[str, dict[str, int]]:
+        """V2.2 Phase 4: a bounded recent window (default 14 days), not the all-time
+        cumulative total -- a region that was productive months ago but has gone quiet
+        should not keep outranking one with better *recent* results. This bounds
+        recency, not actual search effort (no per-query-per-region attribution exists
+        in the pipeline to normalize by), so it is a real but partial improvement over
+        pure cumulative totals, not full effort-normalization."""
         async with self.connect() as db:
-            rows = await db.execute_fetchall(
-                "SELECT region,verified,eligible,search_evidence_only FROM region_statistics"
-            )
+            if window_days is None:
+                rows = await db.execute_fetchall(
+                    "SELECT region,verified,eligible,search_evidence_only FROM region_statistics"
+                )
+            else:
+                cutoff = (datetime.now(KST).date() - timedelta(days=window_days)).isoformat()
+                rows = await db.execute_fetchall(
+                    "SELECT region,SUM(verified),SUM(eligible),SUM(search_evidence_only) "
+                    "FROM region_statistics_daily WHERE day>=? GROUP BY region",
+                    (cutoff,),
+                )
             return {
                 region: {"verified": verified, "eligible": eligible, "search_evidence_only": seo}
                 for region, verified, eligible, seo in rows

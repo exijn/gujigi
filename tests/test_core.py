@@ -1,5 +1,5 @@
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
@@ -131,6 +131,7 @@ async def test_store(tmp_path):
             (14,),
             (15,),
             (16,),
+            (17,),
         ]
         assert {column[1] for column in columns} >= {
             "verified_at",
@@ -147,6 +148,48 @@ async def test_store(tmp_path):
     )
     assert await store.add(job)
     assert not await store.add(job)
+
+
+@pytest.mark.asyncio
+async def test_region_statistics_use_a_bounded_recent_window_not_all_time_cumulative(
+    tmp_path,
+):
+    """V2.2 Phase 4: a region that was productive long ago but has gone quiet recently
+    must not keep outranking one with better results in the actual recent window."""
+    store = Store(tmp_path / "region-window.db")
+    await store.initialize()
+    old_day = (datetime.now(UTC) - timedelta(days=30)).date().isoformat()
+    recent_day = datetime.now(UTC).date().isoformat()
+    async with store.connect() as db:
+        await db.execute(
+            "INSERT INTO region_statistics_daily(region,day,verified,eligible,"
+            "search_evidence_only) VALUES('SEOUL',?,50,50,0)",
+            (old_day,),
+        )
+        await db.execute(
+            "INSERT INTO region_statistics_daily(region,day,verified,eligible,"
+            "search_evidence_only) VALUES('GWANGJU_JEONNAM',?,3,3,0)",
+            (recent_day,),
+        )
+        await db.commit()
+    windowed = await store.region_statistics(window_days=14)
+    assert "SEOUL" not in windowed  # outside the 14-day window
+    assert windowed["GWANGJU_JEONNAM"]["eligible"] == 3
+    # window_days=None falls back to the true all-time total, for callers that
+    # explicitly want it.
+    unbounded = await store.region_statistics(window_days=None)
+    assert unbounded == {}  # the old cumulative `region_statistics` table, not seeded here
+
+
+@pytest.mark.asyncio
+async def test_record_region_statistics_accumulates_within_the_same_day(tmp_path):
+    store = Store(tmp_path / "region-same-day.db")
+    await store.initialize()
+    await store.record_region_statistics({"SEOUL": 2}, {"SEOUL": 2}, {})
+    await store.record_region_statistics({"SEOUL": 3}, {"SEOUL": 3}, {})
+    stats = await store.region_statistics(window_days=14)
+    assert stats["SEOUL"]["verified"] == 5
+    assert stats["SEOUL"]["eligible"] == 5
 
 
 @pytest.mark.asyncio
