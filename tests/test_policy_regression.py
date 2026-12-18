@@ -311,6 +311,40 @@ def test_delivery_priority_uses_feedback_signal_as_a_bounded_within_grade_tiebre
     assert delivery_priority(higher_grade_no_signal) < delivery_priority(lower_grade_liked)
 
 
+def test_delivery_priority_deprioritizes_stale_unverified_evidence():
+    """V2.2 Phase 7: a SEARCH_EVIDENCE_ONLY posting past STALE_EVIDENCE_DAYS has no
+    approved way to re-confirm it is still open -- within the same grade/urgency tier, a
+    fresher lead is sent first. This must never exclude the stale one outright (it can
+    still be sent, just later), and must not apply to VERIFIED_ORIGINAL/PLATFORM jobs
+    (those are re-checked by the ATS collectors themselves, not stale by this measure)."""
+    from datetime import UTC, datetime, timedelta
+
+    from gujigi.models import STALE_EVIDENCE_DAYS, EvidenceState
+    from gujigi.policy import delivery_priority
+
+    fresh = posting(
+        recommendation_grade=Grade.A,
+        evidence_state=EvidenceState.SEARCH_EVIDENCE_ONLY,
+        verified_at=datetime.now(UTC) - timedelta(days=1),
+        url="https://example.com/jobs/30",
+    )
+    stale = posting(
+        recommendation_grade=Grade.A,
+        evidence_state=EvidenceState.SEARCH_EVIDENCE_ONLY,
+        verified_at=datetime.now(UTC) - timedelta(days=STALE_EVIDENCE_DAYS + 1),
+        url="https://example.com/jobs/31",
+    )
+    assert delivery_priority(fresh) < delivery_priority(stale)
+
+    old_but_verified_original = posting(
+        recommendation_grade=Grade.A,
+        evidence_state=EvidenceState.VERIFIED_ORIGINAL,
+        verified_at=datetime.now(UTC) - timedelta(days=STALE_EVIDENCE_DAYS + 1),
+        url="https://example.com/jobs/32",
+    )
+    assert delivery_priority(fresh) == delivery_priority(old_but_verified_original)
+
+
 def test_cross_platform_duplicate_note_flags_same_company_similar_title_different_source():
     """Phase 4 (V2.1): the real Tideflo case -- same company, near-identical title
     (one side adds a region name), different platforms, no shared identifier."""

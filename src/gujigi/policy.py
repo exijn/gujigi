@@ -1,8 +1,16 @@
 import re
-from datetime import date
+from datetime import UTC, date, datetime
 from difflib import SequenceMatcher
 
-from .models import Category, EvidenceState, Grade, Job, MatchState, RecruitmentStatus
+from .models import (
+    STALE_EVIDENCE_DAYS,
+    Category,
+    EvidenceState,
+    Grade,
+    Job,
+    MatchState,
+    RecruitmentStatus,
+)
 from .profile import OWNER, core_technology_overlap, relevant_experience_for
 
 BACKEND = re.compile(
@@ -552,22 +560,25 @@ def assess_qualification(job: Job) -> Assessment:
 _GRADE_PRIORITY = {Grade.S: 0, Grade.A: 1, Grade.B: 2, Grade.C: 3, Grade.EXCLUDED: 4}
 
 
-def delivery_priority(job: Job, job_id: int = 0) -> tuple[int, int, int, int]:
+def delivery_priority(job: Job, job_id: int = 0) -> tuple[int, int, int, int, int]:
     """Lower sorts first. Separates recommendation fit from notification urgency (spec 11):
     grade is the primary key, a verified imminent closing date is a secondary tiebreaker
     (an unverified AI-guessed deadline must not create misleading urgency -- only a deadline
-    on an evidence-backed job counts). A bounded, explainable feedback nudge (V2.2 Phase 5)
-    comes next: feedback.personalization_signal already requires MIN_FEEDBACK_SAMPLES
-    matching signals before it is ever set (never a single favorite or dislike), so a
-    "positive" signal is ordered ahead of, and a "negative" signal behind, same-grade/
-    same-urgency postings with no signal at all -- it never changes the grade itself
-    (qualification stays independent of learned preference), only breaks a tie within it,
-    and a dislike only deprioritizes *this* posting, never suppresses it or anything else
-    mentioning the same technology. Discovery recency (job_id, monotonic on first insert)
-    remains the final tiebreaker so an older useful candidate is never starved indefinitely
-    behind a stream of same-grade new ones. Callers that omit job_id get a stable default
-    (0) rather than an error -- the caller is then relying on whatever ordering it fed in,
-    same as Python's stable sort."""
+    on an evidence-backed job counts). Next, stale unverified evidence is deprioritized
+    (V2.2 Phase 7): a SEARCH_EVIDENCE_ONLY posting older than STALE_EVIDENCE_DAYS has no
+    approved way to re-confirm it is still open, so within the same grade/urgency tier a
+    fresher lead is sent first -- this never excludes or hides the stale one, it just
+    waits its turn. A bounded, explainable feedback nudge (V2.2 Phase 5) comes next:
+    feedback.personalization_signal already requires MIN_FEEDBACK_SAMPLES matching signals
+    before it is ever set (never a single favorite or dislike), so a "positive" signal is
+    ordered ahead of, and a "negative" signal behind, same-tier postings with no signal at
+    all -- it never changes the grade itself (qualification stays independent of learned
+    preference), only breaks a tie within it, and a dislike only deprioritizes *this*
+    posting, never suppresses it or anything else mentioning the same technology.
+    Discovery recency (job_id, monotonic on first insert) remains the final tiebreaker so
+    an older useful candidate is never starved indefinitely behind a stream of same-tier
+    new ones. Callers that omit job_id get a stable default (0) rather than an error -- the
+    caller is then relying on whatever ordering it fed in, same as Python's stable sort."""
     grade_rank = _GRADE_PRIORITY.get(job.recommendation_grade, 3)
     deadline_urgency = 9999
     if job.deadline and job.evidence_state in (
@@ -577,5 +588,12 @@ def delivery_priority(job: Job, job_id: int = 0) -> tuple[int, int, int, int]:
         days_left = (job.deadline - date.today()).days
         if days_left >= 0:
             deadline_urgency = days_left
+    staleness_rank = 0
+    if (
+        job.evidence_state == EvidenceState.SEARCH_EVIDENCE_ONLY
+        and job.verified_at
+        and (datetime.now(UTC) - job.verified_at).days >= STALE_EVIDENCE_DAYS
+    ):
+        staleness_rank = 1
     personalization_rank = {"positive": 0, "negative": 2}.get(job.personalization_signal, 1)
-    return (grade_rank, deadline_urgency, personalization_rank, job_id)
+    return (grade_rank, deadline_urgency, staleness_rank, personalization_rank, job_id)

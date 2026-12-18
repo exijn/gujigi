@@ -468,6 +468,23 @@ class Store:
                 except Exception:
                     await db.rollback()
                     raise
+            applied = {
+                row[0] for row in await db.execute_fetchall("SELECT version FROM schema_migrations")
+            }
+            if 18 not in applied:
+                await db.execute("BEGIN IMMEDIATE")
+                try:
+                    # V2.2 Phase 7: without this, stale_search_evidence_job_ids() would
+                    # keep returning the same job forever once it crosses the staleness
+                    # threshold, re-editing its already-sent Discord message every
+                    # single collection cycle even though nothing about it actually
+                    # changed since the first warning was shown.
+                    await db.execute("ALTER TABLE jobs ADD COLUMN stale_notice_sent_at TEXT")
+                    await db.execute("INSERT INTO schema_migrations(version) VALUES(18)")
+                    await db.commit()
+                except Exception:
+                    await db.rollback()
+                    raise
 
     async def record_region_statistics(
         self,
@@ -1014,16 +1031,30 @@ class Store:
         """Already-delivered SEARCH_EVIDENCE_ONLY jobs whose evidence is older than
         threshold_days -- used to refresh their Discord message with a staleness warning
         (discord_ui.posting_embed), since nothing ever re-crawls these leads to confirm
-        they are still open."""
+        they are still open. Only returns a job once (stale_notice_sent_at IS NULL) --
+        V2.2 Phase 7: without this, the same message would be re-edited on every single
+        collection cycle forever once it crosses the threshold, even though nothing
+        about it has actually changed since the first warning was shown."""
         cutoff = (datetime.now(UTC) - timedelta(days=threshold_days)).isoformat()
         async with self.connect() as db:
             rows = await db.execute_fetchall(
                 "SELECT DISTINCT j.id FROM jobs j JOIN job_messages m ON m.job_id=j.id "
                 "WHERE j.evidence_state='SEARCH_EVIDENCE_ONLY' AND m.state='SENT' "
-                "AND j.verified_at<? ORDER BY j.verified_at ASC LIMIT ?",
+                "AND j.verified_at<? AND j.stale_notice_sent_at IS NULL "
+                "ORDER BY j.verified_at ASC LIMIT ?",
                 (cutoff, limit),
             )
             return [row[0] for row in rows]
+
+    async def mark_stale_notice_sent(self, job_ids: list[int]):
+        if not job_ids:
+            return
+        async with self.connect() as db:
+            await db.executemany(
+                "UPDATE jobs SET stale_notice_sent_at=? WHERE id=?",
+                [(datetime.now(UTC).isoformat(), job_id) for job_id in job_ids],
+            )
+            await db.commit()
 
     async def favorite(self, job_id: int, enabled: bool):
         async with self.connect() as db:

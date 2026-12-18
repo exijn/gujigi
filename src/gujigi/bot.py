@@ -1002,6 +1002,9 @@ class GujigiBot(commands.Bot):
             job = await self.store.job(job_id)
             if job:
                 await self.update_posting_messages(job_id, job)
+        # Only the first staleness warning edits the message -- mark it sent so later
+        # runs don't re-edit the same unchanged message every cycle (V2.2 Phase 7).
+        await self.store.mark_stale_notice_sent(stale_ids)
         _, summary.pending = await self.store.counts()
         summary.candidate_pending = await self.store.candidate_pending_count()
         summary.candidate_regions = await self.store.pending_candidate_regions()

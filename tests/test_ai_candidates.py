@@ -488,6 +488,32 @@ async def test_stale_search_evidence_job_ids_only_returns_old_sent_search_eviden
 
 
 @pytest.mark.asyncio
+async def test_stale_notice_is_only_sent_once_per_job(tmp_path):
+    """V2.2 Phase 7: once a staleness warning has been shown, the same job must not
+    reappear in stale_search_evidence_job_ids on every later call -- otherwise its
+    Discord message would be re-edited every single collection cycle forever."""
+    from datetime import timedelta
+
+    store = Store(tmp_path / "stale-notice-once.db")
+    await store.initialize()
+    old = Job(
+        company="Old",
+        title="Backend Engineer",
+        url="https://careers.old.example/jobs/1",
+        source="codex-search:corporate:careers.old.example",
+        evidence_state=EvidenceState.SEARCH_EVIDENCE_ONLY,
+        verified_at=datetime.now(UTC) - timedelta(days=20),
+    )
+    await store.save(old)
+    async with store.connect() as db:
+        await db.execute("UPDATE job_messages SET state='SENT' WHERE job_id=1")
+        await db.commit()
+    assert await store.stale_search_evidence_job_ids(14) == [1]
+    await store.mark_stale_notice_sent([1])
+    assert await store.stale_search_evidence_job_ids(14) == []
+
+
+@pytest.mark.asyncio
 async def test_feedback_technology_signals_separates_positive_and_negative(tmp_path):
     """Store-level query backing Phase 7 personalization (feedback.py): favorited or
     applied/interview/offer jobs are "positive", explicitly not-interested jobs are
